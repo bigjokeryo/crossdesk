@@ -82,7 +82,7 @@ foreach ($line in $lines) {
         continue
     }
 
-    $m = [regex]::Match($line, 'DXGI capture path: gpu_frames=(\d+) cpu_frames=(\d+) gpu_percent=([\d.]+) convert_avg_us=(\d+) rotate_avg_us=(\d+) cursor_avg_us=(\d+) nv12_avg_us=(\d+) map_miss_percent=([\d.]+)')
+    $m = [regex]::Match($line, 'DXGI capture path: gpu_frames=(\d+) cpu_frames=(\d+) gpu_percent=([\d.]+) convert_avg_us=(\d+) rotate_avg_us=(\d+) cursor_avg_us=(\d+) nv12_avg_us=(\d+) map_miss_percent=([\d.]+)(?: driver_cpu=(\d+))?')
     if ($m.Success) {
         $capture = [pscustomobject]@{
             GpuFrames   = [int]$m.Groups[1].Value
@@ -93,6 +93,7 @@ foreach ($line in $lines) {
             CursorUs    = [int]$m.Groups[6].Value
             Nv12Us      = [int]$m.Groups[7].Value
             MapMissPct  = To-Num $m.Groups[8].Value
+            DriverCpu   = if ($m.Groups[9].Success) { [int]$m.Groups[9].Value } else { -1 }
         }
         continue
     }
@@ -207,6 +208,9 @@ if ($null -ne $capture) {
     Write-Host ("  frames gpu={0} cpu={1} ({2:N1}% shared texture)" -f $capture.GpuFrames, $capture.CpuFrames, $capture.GpuPercent)
     Write-Host ("  cost   convert={0}us rotate={1}us cursor={2}us nv12={3}us map_miss={4:N1}%" -f `
             $capture.ConvertUs, $capture.RotateUs, $capture.CursorUs, $capture.Nv12Us, $capture.MapMissPct)
+if ($capture.DriverCpu -ge 0) {
+Write-Host ("  driver_cpu={0} (encoder asked for CPU frames)" -f $capture.DriverCpu)
+}
 }
 
 if ($null -ne $upload) {

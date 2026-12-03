@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v30，2026-12 第二十九轮"等关键帧的 P95"后）变更摘要**
+> **本版（v31，2026-12 第三十轮"E1 第 ④ 项收口"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -33,6 +33,7 @@
 > 28. **第二十七轮（v27 → v28，代次铺满全帧）**：代次从"只打关键帧"改为"每帧都打、关键帧才自增"，接收侧在放行时比较并打 `Recovery epoch N released`；放行判定仍只认 IDR，先拿证据。
 > 29. **第二十八轮（v28 → v29，代次切换计时）**：`Recovery epoch N released` 追加 `waited_ms`，脚本报 `avg_wait_ms`；"换 IDR 要等多久"从感觉变成数字。
 > 30. **第二十九轮（v29 → v30，等关键帧的 P95）**：接收侧保留最近 64 次等待时长，日志追加 p50/p95；S1 验收里"P95 ≤ 2 s"从此可直接读出。
+> 31. **第三十轮（v30 → v31，E1 第 ④ 项收口）**：`PrefersCpu()` 保留并计数，`DXGI capture path` 行尾 `driver_cpu=` 说明这条回退是否还在触发。
 
 ## 1. 结论摘要
 
@@ -155,7 +156,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
    - **落地状态（E1-c 几何层，2026-12-04）**：第 ① 项的坐标层已抽出并可测——`apps/desktop/src/platform/windows/screen_capturer/cursor_composite_rect.h` 提供 `CursorImageMetrics()`（单色光标高度折半、热点读取）与 `PlanCursorComposite()`（虚拟屏幕坐标 → 纹理像素、热点平移、四边裁剪、越界返回不合成）。用例 `apps/desktop/tests/cursor_composite_rect_test.cpp`（32 条断言，覆盖负原点副屏、左右边缘裁剪、跨屏跳过、隐藏/空句柄、零尺寸纹理），`all 32 checks passed`。**着色器绘制与 D3D 资源管理未接**，仍需真机；HDR/旋转未适配。光标位图光栅化已抽出：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 32-bpp BGRA（单色光标无 alpha，改用 `DI_MASK` 掩码恢复透明度），用例 `cursor_bitmap_renderer_test` 19 条断言（颜色序 BGRA、彩色光标不透明、单色掩码透明/不透明两侧、隐藏与零尺寸拒绝、按图标自身尺寸渲染）全部通过。
   - **落地状态（E1-c 光标-only 帧不再回读，2026-12-04）**：`deliver_cached` 遇到"桌面没变、只有光标动了"时，原先是把 `CleanDesktop()`（上一帧的干净桌面副本）整帧回读到 CPU 再合成光标。现在先试 GPU 重合成：`DxgiNv12Frames::Recomposite(plan, bitmap)` 复用 `source_` 里那份桌面副本，只重画光标并重新 `VideoProcessorBlt`，成功就 `publish` 并返回，一次 CPU 读回都不发生；失败（合成不可用、plan 越界、目标槽仍被异步消费者占用）才回落到原来的回读路径。为此把 `Convert` 拆成"取桌面副本 + `BltFromSource`"，两处共用同一段 slot/合成/Blt 逻辑，行为差异只有 `CopyResource` 那一步。
   - **落地状态（E1-c 的适用边界，2026-12-04）**：GPU 直通路径只在"未旋转 + SDR"时建起来——`screen_capturer_dxgi.cpp:339-346` 原本已排除旋转输出，本次补上 HDR 条件（`hdr_white_scale_ <= 0`）并打一行 `DXGI: HDR output, capture stays on the CPU path`。理由是旋转靠 CPU 的 `libyuv::ARGBRotate`、HDR 靠 `HdrToneMapper`，两者都只存在于回读路径，而 `DxgiNv12Frames` 对它们一无所知（全文件无 HDR 字样，色彩空间在 `Init()` 里写死为 SDR 的 RGB/YUV 组合）。HDR 开关切换时 `ReleaseDuplication()` 会重建采集，所以"从 SDR 切到 HDR"会自动落回 CPU 路径，不需要额外状态机。
-  - `intel_demand_->PrefersCpu()` 核实结论：它不是 Intel 专用开关，而是 minirtc 的 CPU 消费者反馈通道（`DxgiNv12Frame::Readback` 会 `RequestCpuFrames()`，2 秒内回落到 CPU 路径），**应保留**，审计第 ④ 项结案。
+  - `intel_demand_->PrefersCpu()` 核实结论：它不是 Intel 专用开关，而是 minirtc 的 CPU 消费者反馈通道（`DxgiNv12Frame::Readback` 会 `RequestCpuFrames()`，2 秒内回落到 CPU 路径），**应保留**，审计第 ④ 项结案。为免"保留"变成"不知道还在不在用"，采集器新增 `driver_cpu_requests_`，并随 `DXGI capture path` 打 `driver_cpu=`：非零说明这条回退仍在触发，长期为零则可安全删除。
 
 ### 4.2 P1 延迟主线（严格串行）
 
@@ -351,7 +352,7 @@ S0 之后打点已经散在十一处，但要回答"这一轮到底慢在哪"得
 | 行 | 回答什么问题 | 何时才有 |
 | --- | --- | --- |
 | `Send egress frame age: channel=… avg_ms=… p95_ms=…` | 采集到出网的总帧龄，按通道，另给出峰值 | 发布构建 + 有活动会话（S0-B） |
-| `DXGI capture path: … gpu_percent=… convert_avg_us=… rotate_avg_us=… cursor_avg_us=… nv12_avg_us=… map_miss_percent=…` | 采集段是 GPU 直通还是 CPU 中转，各段多少 | 采集在跑（E1-c） |
+| `DXGI capture path: … map_miss_percent=… driver_cpu=…` | 采集段是 GPU 直通还是 CPU 中转，各段多少 | 采集在跑（E1-c） |
 | `NVENC upload: avg_us=…` | 纹理上传段 | 只在 `USE_CUDA=1` 的构建里有 |
 | `Awaiting keyframe: … max_ms=… over_2s=… buckets[...]` + `Awaiting keyframe window: p50_ms=… p95_ms=…` | 丢包后等了多久关键帧（S1/S2 的判据）。窗口行给最近 64 次的 p50/p95——分桶只给边界，P95 要分布内的位置 | 发生过恢复（S1 打点） |
 | `Recovery retry budget: retries=… schedule=… rtt_ms=…` | 自适应重试在切换档位 | 开了 `adaptive_recovery_retries`（S2） |
@@ -550,7 +551,7 @@ S0 之后打点已经散在十一处，但要回答"这一轮到底慢在哪"得
 | 收益 | 正常路径少一次 3.1 MB（1080p NV12）拷贝 + 一次池内分配，审计估算 0.4-0.6 ms/帧；`nv12_frame_` 仅在池失败时兜底 |
 | 风险与核对 | 引用计数：`Acquire` 返回 1，`cached_cpu` 的 deleter 调 `Release()`；`DXGI_ERROR_WAS_STILL_DRAWING` 早退时 `out_frame` 仍是 nullptr；编译无告警 |
 | 验证 | `xmake -y -j 12 crossdesk` → ok 47.6s；**实机未跑**，`Send egress frame age` 的前后对比待一次真实会话 |
-| 剩余 | GPU 侧光标合成（收益最大）、`ARGBToNV12` 移出 capture 线程、`intel_demand_->PrefersCpu()` 复核 |
+| 剩余 | 无（E1-a/b/c 与 ④ 复核均已落地；④ 结论是"保留并计数"，`driver_cpu=` 长期为 0 时可据此删代码） |
 
 ### 第十一轮（v11 → v12，池化帧用例）
 
@@ -742,3 +743,13 @@ S0 之后打点已经散在十一处，但要回答"这一轮到底慢在哪"得
 | 样本量取舍 | 64 条 ≈ 10 分钟会话里足够便宜，窗口满后覆盖最旧，不随会话增长 |
 | 验证 | `minirtc` ok 16.3s；合成日志两行 → `p50_ms=140 p95_ms=880` 正确解析打印 |
 | 未覆盖 | 覆盖式窗口会丢掉跨窗口的长尾；脚本按行取最后一次 |
+
+### 第三十轮（v30 → v31，E1 第 ④ 项收口）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | `intel_demand_->PrefersCpu()` 只得出"应保留"，但留着一条不知是否生效的分支等于给未来埋雷 |
+| 语义 | `PrefersCpu()` = `encoders_ == 0 && retry_after_ != 0`，即"编码器已停 + 2 秒内有人请求过 CPU 帧"（`DxgiNv12Frame::Readback` 失败时 `RequestCpuFrames()`） |
+| 实现 | `driver_cpu_requests_` 在 `need_cpu` 为真处累加，随 5 秒一行的 `DXGI capture path` 打印 `driver_cpu=`，归零时清零 |
+| 判读 | 非零 = 回退仍在真实触发，必须留；长期为零 = 可安全删除 |
+| 验证 | `crossdesk` ok 57.1s；合成日志 → `driver_cpu=3 (encoder asked for CPU frames)` |

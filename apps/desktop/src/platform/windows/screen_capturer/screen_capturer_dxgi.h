@@ -142,6 +142,7 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   // candidate for compositing the cursor on the GPU instead.
   uint64_t gpu_path_frames_ = 0;
   uint64_t cpu_path_frames_ = 0;
+  uint64_t driver_cpu_requests_ = 0;
   int64_t convert_us_accum_ = 0;
   uint64_t convert_samples_ = 0;
   int64_t path_stats_ms_ = 0;

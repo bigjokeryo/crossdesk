@@ -589,7 +589,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
         LOG_INFO(
             "DXGI capture path: gpu_frames={} cpu_frames={} gpu_percent={:.1f} "
             "convert_avg_us={:.0f} rotate_avg_us={:.0f} cursor_avg_us={:.0f} "
-            "nv12_avg_us={:.0f} map_miss_percent={:.1f}",
+            "nv12_avg_us={:.0f} map_miss_percent={:.1f} driver_cpu={}",
             gpu_path_frames_, cpu_path_frames_, gpu_percent, convert_avg_us,
             convert_samples_ == 0
                 ? 0.0
@@ -606,7 +606,8 @@ void ScreenCapturerDxgi::CaptureLoop() {
             map_attempt_count_ == 0
                 ? 0.0
                 : static_cast<double>(map_miss_count_) * 100.0 /
-                      static_cast<double>(map_attempt_count_));
+                      static_cast<double>(map_attempt_count_),
+            driver_cpu_requests_);
       }
       gpu_path_frames_ = 0;
       cpu_path_frames_ = 0;
@@ -617,6 +618,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
       nv12_us_accum_ = 0;
       map_attempt_count_ = 0;
       map_miss_count_ = 0;
+      driver_cpu_requests_ = 0;
     }
     if (frame) {
       callback_(nullptr, frame->width * frame->height * 3 / 2, frame->width,
@@ -781,6 +783,12 @@ void ScreenCapturerDxgi::CaptureLoop() {
       const bool redraw = !cursor.SameImageAs(cached_cursor) ||
                           (cursor.draw && pointer_shape_changed);
       const bool need_cpu = cached_gpu && intel_demand_ && intel_demand_->PrefersCpu();
+      if (need_cpu) {
+        // The encoder asked for CPU frames and has gone quiet: the driver
+        // feedback path thinks the sharing texture is not usable right now.
+        // Counted so the periodic line shows whether this fallback still fires.
+        ++driver_cpu_requests_;
+      }
       // A throttled viewer may have missed the last present. Offer it once
       // after a 15 fps preview period, then use the idle cadence.
       const auto interval = final_refresh_pending ? kFinalFrameRefreshDelay : kIdleRefreshInterval;
