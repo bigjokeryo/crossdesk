@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <vector>
@@ -65,7 +66,10 @@ struct ScreenCapturerDxgi::FrameCursor {
 };
 
 ScreenCapturerDxgi::ScreenCapturerDxgi(const std::atomic<int>* live_frame_rate)
-    : live_frame_rate_(live_frame_rate) {}
+    : live_frame_rate_(live_frame_rate) {
+  const char* gpu_cursor = std::getenv("CROSSDESK_GPU_CURSOR");
+  gpu_cursor_compositing_ = gpu_cursor != nullptr && gpu_cursor[0] == '1';
+}
 ScreenCapturerDxgi::~ScreenCapturerDxgi() {
   Destroy();
 }
@@ -775,7 +779,28 @@ void ScreenCapturerDxgi::CaptureLoop() {
     };
     const auto submit_desktop = [&](ID3D11Texture2D* texture, const FrameCursor& cursor) {
       cached_gpu.Reset();
-      if (!cursor.draw && gpu_frames_ && (!intel_demand_ || intel_demand_->TryNative()))
+      CursorCompositePlan plan{};
+      CursorBitmap bitmap;
+      const bool gpu_cursor =
+          gpu_cursor_compositing_ && cursor.draw && gpu_frames_ &&
+          gpu_frames_->CursorCompositeAvailable() &&
+          (!intel_demand_ || intel_demand_->TryNative());
+      if (gpu_cursor) {
+        D3D11_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        const auto& display = display_info_list_[frame_monitor];
+        plan = PlanCursorComposite(display.left, display.top,
+                                   static_cast<int>(desc.Width),
+                                   static_cast<int>(desc.Height), cursor.info);
+        if (!plan.composite ||
+            !RenderCursorBitmap(cursor.info, plan.image_width,
+                                plan.image_height, &bitmap))
+          plan = {};
+      }
+      if (plan.composite)
+        cached_gpu = gpu_frames_->Convert(texture, plan, bitmap);
+      else if (!cursor.draw && gpu_frames_ &&
+               (!intel_demand_ || intel_demand_->TryNative()))
         cached_gpu = gpu_frames_->Convert(texture);
       const bool submitted = cached_gpu || QueueReadback(texture, cursor.already_embedded);
       acquired_tex.Reset();

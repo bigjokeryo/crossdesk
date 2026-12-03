@@ -17,6 +17,7 @@
 > 12. **第九轮（v9 → v10，S1-A 短 GOP 锚落地）**：S3 判死后 S1-A 是唯一兜底，但代码里没有产品侧可配的短 GOP——只有环境变量。本轮新增持久化配置 `screen_keyframe_interval_s`（2-5 s 钳制，0 保持默认），`ApplyTransportTuning()` 把它换算成帧数并打日志；链路端到端核实（`MiniRtcParams.keyframe_interval_frames` → `minirtc_inner.cpp:79` → `ice_transport_controller.cpp:115-117`）。局限：改值需重连会话，且暂无 UI 入口。
 > 13. **第十轮（v10 → v11，E1-b 去掉采集侧重复拷贝）**：审计里排第 ② 的“多余 memcpy”已落地——给 `CapturedNv12FramePool` 加 `Acquire()`（只 `resize` 不拷贝），`ScreenCapturerDxgi::ConvertFrame()` 直接 `ARGBToNV12` 写进池化帧，`CopyFrom` 退化为 `Acquire + memcpy`；两个调用点改为把产出帧直接交给 `cached_cpu`。编译通过（`crossdesk` 47.6s），按审计估算省 0.4-0.6 ms/帧，**实机未验证**（需真实会话看 `Send egress frame age`）。
 > 14. **第十一轮（v11 → v12，给池化帧补可运行用例）**：E1-b 把“写进池化缓冲”变成热路径后，池的布局与回收语义只剩编译期保证。新增 `apps/desktop/tests/captured_nv12_frame_pool_test.cpp`（target `captured_nv12_frame_pool_test`，独立 `main()`）用 33 条断言覆盖：描述符 Y/UV 平面指针与 stride、`Acquire`/`CopyFrom` 对奇数与零尺寸的拒绝、短源缓冲拒绝、`max_cached_buffers=1` 时的缓冲复用（指针相等）、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平。`xmake -y -j 12 captured_nv12_frame_pool_test` → build ok 1.25s，运行 `all 33 checks passed`。仍**没有**覆盖 `ConvertFrame` 的 D3D 段（需设备与桌面），所以"实机帧龄"这一条依然待真实会话。
+> 15. **第十二至十四轮（v12 → v15，E1-c GPU 侧光标合成）**：按审计第 ① 项分三层落地——① `cursor_composite_rect.h` 的坐标/裁剪决策（32 条断言）；② `cursor_bitmap_renderer.h/.cpp` 把光标画进 BGRA（单色光标用 `DI_MASK` 反转 alpha，19 条断言）；③ `cursor_composite_renderer.h/.cpp` 用 D3D11 全屏三角 + alpha 混合把光标贴进渲染目标（WARP 下 17 条断言）。本轮把它接进采集路径：`DxgiNv12Frames::Init()` 为 `source_` 建 RTV 并初始化合成器，`Convert(texture, plan, bitmap)` 在 `CopyResource` 之后、`VideoProcessorBlt` 之前合成；`ScreenCapturerDxgi` 在 `CROSSDESK_GPU_CURSOR=1` 时对"光标可见"的帧改走 GPU，默认关闭。**已知局限**：光标移动时仍要 CPU 回读（未保留"干净桌面纹理"），HDR/旋转未适配，收益需要真实会话用 `Send egress frame age` 对比。
 
 ## 1. 结论摘要
 
@@ -131,7 +132,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - 加上 S0-B 的 `Send egress frame age`，这四条改动的前后差别可以直接在同一把尺子上读出来（该指标天然包含采集侧拷贝、Map、转换与上传）。
   - **落地状态（E1-b，2026-12-04 已实施并提交）**：第 ② 项"多余 memcpy"已消除。做法是给 `CapturedNv12FramePool` 增加 `Acquire(width, height)`（复用原有空闲缓冲回收逻辑，只 `resize` 不做拷贝），并让 `ScreenCapturerDxgi::ConvertFrame()` 直接 `libyuv::ARGBToNV12` 写进池化帧的存储里（新增 `CapturedNv12Frame::MutablePixels()` / `PixelBytes()`）；两个调用点（`drain_readback`、`deliver_cached`）改为把产出的帧直接交给 `cached_cpu`，`CopyFrom` 退化为 `Acquire + memcpy` 仅供其它调用者。原先 `nv12_frame_` 这块 scratch 只在与池同时失败时兜底，正常路径不再产生第二份 3.1 MB 拷贝。编译通过（`crossdesk` 47.6s），静态核对：帧引用从 `Acquire` 的 1 起算，`cached_cpu.reset()` 触发 `Release()`，失败分支显式释放，无泄漏或双释放。**未验证**：没有跑过实机采集（`Send egress frame age` 的前后对比需要真实会话），收益按审计估算约 0.4-0.6 ms/帧。已补可运行用例：`apps/desktop/tests/captured_nv12_frame_pool_test.cpp`（target `captured_nv12_frame_pool_test`，33 条断言覆盖描述符平面指针/stride、奇数与零尺寸拒绝、短源缓冲拒绝、`max_cached_buffers=1` 时缓冲指针复用、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平），`xmake -y -j 12 captured_nv12_frame_pool_test` → `all 33 checks passed`；D3D 转换段（`ConvertFrame` 的 Map/ARGBRotate/ARGBToNV12）仍需实机验证。
   - 剩余三项（GPU 光标合成、`ARGBToNV12` 多线程、`intel_demand_` CPU 偏好核实）未动。
-  - **落地状态（E1-c 像素层与合成渲染器，2026-12-04）**：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 top-down 32bpp DIB 并作为 BGRA 上传；单色光标在 `DI_NORMAL` 下整幅 alpha 为 0，改以 `DI_MASK` 反转出透明度。`cursor_composite_renderer.h/.cpp` 用 D3D11 全屏三角 + 光标纹理采样 + `SRC_ALPHA/INV_SRC_ALPHA` 混合把光标画进渲染目标，按 `plan.dest` 设 scissor/viewport，绘制前后恢复 RTV/rasterizer/scissor/viewport/blend。**该渲染器尚未接入采集路径**（`DxgiNv12Frames` 还没为 `source_` 建 RTV，GPU 分支仍以 `FrameCursor::draw` 强制 CPU 回读）。
+  - **落地状态（E1-c 像素层与合成渲染器，2026-12-04）**：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 top-down 32bpp DIB 并作为 BGRA 上传；单色光标在 `DI_NORMAL` 下整幅 alpha 为 0，改以 `DI_MASK` 反转出透明度。`cursor_composite_renderer.h/.cpp` 用 D3D11 全屏三角 + 光标纹理采样 + `SRC_ALPHA/INV_SRC_ALPHA` 混合把光标画进渲染目标，按 `plan.dest` 设 scissor/viewport，绘制前后恢复 RTV/rasterizer/scissor/viewport/blend。**已接入采集路径但默认关闭**：`DxgiNv12Frames::Init()` 为 `source_` 建渲染目标视图并初始化渲染器；`Convert(texture, plan, bitmap)` 在 `CopyResource` 之后、`VideoProcessorBlt` 之前完成合成；`ScreenCapturerDxgi` 在 `CROSSDESK_GPU_CURSOR=1` 时对"光标可见"的帧改走该路径，不再强制 CPU 回读。未开启时行为与之前一致。已知局限：光标移动时仍需 CPU 回读（没有保留"干净桌面纹理"以只重合成光标），HDR/旋转未适配，合成失败只丢光标、不丢帧。
    - **落地状态（E1-c 几何层，2026-12-04）**：第 ① 项的坐标层已抽出并可测——`apps/desktop/src/platform/windows/screen_capturer/cursor_composite_rect.h` 提供 `CursorImageMetrics()`（单色光标高度折半、热点读取）与 `PlanCursorComposite()`（虚拟屏幕坐标 → 纹理像素、热点平移、四边裁剪、越界返回不合成）。用例 `apps/desktop/tests/cursor_composite_rect_test.cpp`（32 条断言，覆盖负原点副屏、左右边缘裁剪、跨屏跳过、隐藏/空句柄、零尺寸纹理），`all 32 checks passed`。**着色器绘制与 D3D 资源管理未接**，仍需真机；HDR/旋转未适配。光标位图光栅化已抽出：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 32-bpp BGRA（单色光标无 alpha，改用 `DI_MASK` 掩码恢复透明度），用例 `cursor_bitmap_renderer_test` 19 条断言（颜色序 BGRA、彩色光标不透明、单色掩码透明/不透明两侧、隐藏与零尺寸拒绝、按图标自身尺寸渲染）全部通过。
   - `intel_demand_->PrefersCpu()` 核实结论：它不是 Intel 专用开关，而是 minirtc 的 CPU 消费者反馈通道（`DxgiNv12Frame::Readback` 会 `RequestCpuFrames()`，2 秒内回落到 CPU 路径），**应保留**，审计第 ④ 项结案。
 
@@ -532,3 +533,15 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | 结果 | `all 19 checks passed` / `all 17 checks passed` |
 | 坑 | WARP 上不设 viewport 时 `Draw` 不产生像素；`PSSetShaderResources(0, 1, nullptr)` 在该环境直接 AV，须传指向空指针的地址；`ClearRenderTargetView` 分量顺序是 RGBA，对 BGRA 纹理断言要反过来 |
 | 未覆盖 | 接线（为 `source_` 建 RTV 并在 `VideoProcessorBlt` 前调用渲染器）、HDR/旋转、真机帧龄对比 |
+
+### 第十四轮（v14 → v15，把 GPU 光标合成接进采集路径）
+
+触发：第十三轮渲染器没有任何调用者，`FrameCursor::draw` 仍然把每次光标可见的帧拽回 CPU。
+
+| 事项 | 结论 |
+| --- | --- |
+| 改动 | `DxgiNv12Frames` 为 `source_` 建 RTV 并初始化合成器、新增 `Convert(texture, plan, bitmap)` 重载；`ScreenCapturerDxgi` 增加 `CROSSDESK_GPU_CURSOR` 开关与 `submit_desktop` 里的合成分支；`screen_capturer` target 补 `cursor_bitmap_renderer.cpp`/`cursor_composite_renderer.cpp` 与 `d3dcompiler` |
+| 开关 | 默认关闭。开启后"光标可见"的帧走 GPU 合成，不再 `QueueReadback`；关闭时路径与旧版一致 |
+| 构建 | `xmake -y -j 12 crossdesk` → `build ok`，`crossdesk.exe` 46 MB |
+| 构建事故 | `crossdesk_ui.lib` 带 `/GL` 对象而主链接没带 `/LTCG`，MSVC 重启链接后报致命错误并删掉 exe；给 `crossdesk` target 补 `add_ldflags("/LTCG")` 后解决。随后 `LNK2001`（三个新符号未解析）是因为 `screen_capturer` 的 `add_files` 没有列新文件 |
+| 未覆盖 | 真机帧龄对比（需真实会话）、HDR/旋转、光标移动时仍走 CPU 回读 |

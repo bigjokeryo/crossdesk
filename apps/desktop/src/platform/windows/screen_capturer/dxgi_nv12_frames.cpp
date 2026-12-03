@@ -52,7 +52,7 @@ const MiniRtcNativeVideoFrame* DxgiNv12Frame::Scale(void* owner, uint32_t width,
     outputs = size.outputs.get();
   }
   if (slot.key_->AcquireSync(0, 100) != S_OK) return nullptr;
-  auto scaled = outputs->Convert(slot.texture_.Get(), width, height);
+  auto scaled = outputs->Convert(slot.texture_.Get(), width, height, nullptr, nullptr);
   if (FAILED(slot.key_->ReleaseSync(0)) || !scaled) return nullptr;
   return scaled.Detach()->Descriptor();
 }
@@ -171,6 +171,14 @@ bool DxgiNv12Frames::Init(const D3D11_TEXTURE2D_DESC& desc, UINT width,
         FAILED(video_->CreateVideoProcessorInputView(
             source_.Get(), enumerator_.Get(), &view, &input_)))
       return false;
+    // A render-target view lets the cursor be composited straight into the
+    // staging texture; without it the capture path keeps reading back.
+    if (SUCCEEDED(device_->CreateRenderTargetView(source_.Get(), nullptr,
+                                                  &source_view_)) &&
+        cursor_compositor_.Initialize(device_.Get()))
+      cursor_compositor_ready_ = true;
+    else
+      LOG_WARN("DXGI: GPU cursor compositing unavailable; cursors use the CPU path");
     scaler_ = std::make_shared<DxgiNv12Scaler>();
   }
   D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{}, yuv{};
@@ -202,11 +210,26 @@ ComPtr<DxgiNv12Frame> DxgiNv12Frames::Convert(ID3D11Texture2D* desktop) {
   if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
       ((desc.Width | desc.Height) & 1))
     return {};
-  return Convert(desktop, desc.Width, desc.Height);
+  return Convert(desktop, desc.Width, desc.Height, nullptr, nullptr);
+}
+
+ComPtr<DxgiNv12Frame> DxgiNv12Frames::Convert(ID3D11Texture2D* desktop,
+                                              const CursorCompositePlan& plan,
+                                              const CursorBitmap& bitmap) {
+  D3D11_TEXTURE2D_DESC desc{};
+  desktop->GetDesc(&desc);
+  if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+      ((desc.Width | desc.Height) & 1))
+    return {};
+  if (!cursor_compositor_ready_ || !plan.composite)
+    return Convert(desktop, desc.Width, desc.Height, nullptr, nullptr);
+  return Convert(desktop, desc.Width, desc.Height, &plan, &bitmap);
 }
 
 ComPtr<DxgiNv12Frame> DxgiNv12Frames::Convert(ID3D11Texture2D* texture,
-                                              UINT width, UINT height) {
+                                              UINT width, UINT height,
+                                              const CursorCompositePlan* plan,
+                                              const CursorBitmap* bitmap) {
   if (disabled_) return {};
   D3D11_TEXTURE2D_DESC desc{};
   texture->GetDesc(&desc);
@@ -240,6 +263,14 @@ ComPtr<DxgiNv12Frame> DxgiNv12Frames::Convert(ID3D11Texture2D* texture,
     ComPtr<ID3D11VideoProcessorInputView> view = input_;
     if (source_) {
       context_->CopyResource(source_.Get(), texture);
+      if (plan && plan->composite && bitmap && cursor_compositor_ready_ &&
+          source_view_) {
+        // A failed cursor draw only loses the pointer for this frame; falling
+        // back to a CPU readback here would cost far more.
+        if (!cursor_compositor_.Draw(context_.Get(), source_view_.Get(), *plan,
+                                     *bitmap))
+          LOG_WARN("DXGI: GPU cursor composite failed for this frame");
+      }
     } else {
       D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC input_desc{};
       input_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;

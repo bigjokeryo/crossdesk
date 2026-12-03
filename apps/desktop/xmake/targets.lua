@@ -466,6 +466,8 @@ function setup_targets()
             add_files("apps/desktop/src/screen_capturer/captured_nv12_frame.cpp")
             add_files("apps/desktop/src/platform/windows/screen_capturer/screen_capturer_dxgi.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/dxgi_nv12_frames.cpp",
+                "apps/desktop/src/platform/windows/screen_capturer/cursor_bitmap_renderer.cpp",
+                "apps/desktop/src/platform/windows/screen_capturer/cursor_composite_renderer.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/screen_capturer_gdi.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/screen_capturer_win.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/screen_capturer_factory.cpp")
@@ -475,7 +477,7 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/screen_capturer",
                 "apps/desktop/src/platform/windows/service",
                 "apps/desktop/src/platform/windows/virtual_display")
-            add_syslinks("Setupapi", "RuntimeObject", {public = true})
+            add_syslinks("Setupapi", "RuntimeObject", "d3dcompiler", "d3d11", "dxgi", {public = true})
         elseif is_os("macosx") then
             add_deps("privacy")
             add_mxxflags("-fobjc-arc")
@@ -931,6 +933,9 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/screen_capturer")
             add_links("Advapi32", "Wtsapi32", "Ole32", "Userenv")
             add_deps("wgc_plugin", "crossdesk_service", "crossdesk_session_helper")
+            -- crossdesk_ui.lib ships objects compiled with /GL; MSVC aborts the link
+            -- when it has to restart it without /LTCG on the command line.
+            add_ldflags("/LTCG", {force = true})
             add_files(crossdesk_windows_resource, {defines = windows_resource_defines})
         elseif is_os("macosx") then
             -- xmake run starts the bare executable. TCC also needs the usage

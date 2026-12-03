@@ -17,6 +17,9 @@
 #include <mutex>
 
 #include "minirtc.h"
+#include "cursor_bitmap_renderer.h"
+#include "cursor_composite_rect.h"
+#include "cursor_composite_renderer.h"
 #include "d3d11_capture_feedback.h"
 
 namespace crossdesk {
@@ -66,13 +69,22 @@ class DxgiNv12Frames {
  public:
   explicit DxgiNv12Frames(ID3D11Device* device) : device_(device) {}
   Microsoft::WRL::ComPtr<DxgiNv12Frame> Convert(ID3D11Texture2D* desktop);
+  // Composites the cursor into the BGRA staging texture on the GPU, so a
+  // visible pointer no longer forces a full-frame read back to the CPU.
+  // Returns {} when compositing fails, letting the caller fall back.
+  Microsoft::WRL::ComPtr<DxgiNv12Frame> Convert(
+      ID3D11Texture2D* desktop, const CursorCompositePlan& plan,
+      const CursorBitmap& bitmap);
+  bool CursorCompositeAvailable() const { return cursor_compositor_ready_; }
   ID3D11Texture2D* CleanDesktop() const { return source_.Get(); }
 
  private:
   friend class DxgiNv12Frame;
   friend struct DxgiNv12Scaler;
   Microsoft::WRL::ComPtr<DxgiNv12Frame> Convert(ID3D11Texture2D* texture,
-                                                UINT width, UINT height);
+                                                UINT width, UINT height,
+                                                const CursorCompositePlan* plan,
+                                                const CursorBitmap* bitmap);
   bool Init(const D3D11_TEXTURE2D_DESC& desc, UINT width, UINT height);
   std::shared_ptr<DxgiNv12Scaler> scaler_;
   UINT source_width_ = 0, source_height_ = 0;
@@ -83,6 +95,9 @@ class DxgiNv12Frames {
   Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
   Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> source_;
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> source_view_;
+  CursorCompositeRenderer cursor_compositor_;
+  bool cursor_compositor_ready_ = false;
   Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> input_;
   std::array<Microsoft::WRL::ComPtr<DxgiNv12Frame>, 3> slots_;
   bool disabled_ = false;
