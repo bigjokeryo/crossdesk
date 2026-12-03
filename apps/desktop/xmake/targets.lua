@@ -233,6 +233,15 @@ function setup_targets()
         add_files("apps/desktop/tests/captured_nv12_frame_pool_test.cpp",
             "apps/desktop/src/screen_capturer/captured_nv12_frame.cpp")
 
+    -- Cursor geometry for the GPU-side compositor: hotspot translation, edge
+    -- clipping and virtual-screen origins are decided here, before any D3D
+    -- resource is touched.
+    target("cursor_composite_rect_test")
+        set_kind("binary")
+        set_default(false)
+        add_includedirs("apps/desktop/src/platform/windows/screen_capturer")
+        add_files("apps/desktop/tests/cursor_composite_rect_test.cpp")
+
     target("windows_manifest_resource_test")
         set_kind("binary")
         set_default(false)

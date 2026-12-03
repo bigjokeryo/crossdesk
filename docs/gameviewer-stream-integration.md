@@ -131,6 +131,8 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - 加上 S0-B 的 `Send egress frame age`，这四条改动的前后差别可以直接在同一把尺子上读出来（该指标天然包含采集侧拷贝、Map、转换与上传）。
   - **落地状态（E1-b，2026-12-04 已实施并提交）**：第 ② 项"多余 memcpy"已消除。做法是给 `CapturedNv12FramePool` 增加 `Acquire(width, height)`（复用原有空闲缓冲回收逻辑，只 `resize` 不做拷贝），并让 `ScreenCapturerDxgi::ConvertFrame()` 直接 `libyuv::ARGBToNV12` 写进池化帧的存储里（新增 `CapturedNv12Frame::MutablePixels()` / `PixelBytes()`）；两个调用点（`drain_readback`、`deliver_cached`）改为把产出的帧直接交给 `cached_cpu`，`CopyFrom` 退化为 `Acquire + memcpy` 仅供其它调用者。原先 `nv12_frame_` 这块 scratch 只在与池同时失败时兜底，正常路径不再产生第二份 3.1 MB 拷贝。编译通过（`crossdesk` 47.6s），静态核对：帧引用从 `Acquire` 的 1 起算，`cached_cpu.reset()` 触发 `Release()`，失败分支显式释放，无泄漏或双释放。**未验证**：没有跑过实机采集（`Send egress frame age` 的前后对比需要真实会话），收益按审计估算约 0.4-0.6 ms/帧。已补可运行用例：`apps/desktop/tests/captured_nv12_frame_pool_test.cpp`（target `captured_nv12_frame_pool_test`，33 条断言覆盖描述符平面指针/stride、奇数与零尺寸拒绝、短源缓冲拒绝、`max_cached_buffers=1` 时缓冲指针复用、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平），`xmake -y -j 12 captured_nv12_frame_pool_test` → `all 33 checks passed`；D3D 转换段（`ConvertFrame` 的 Map/ARGBRotate/ARGBToNV12）仍需实机验证。
   - 剩余三项（GPU 光标合成、`ARGBToNV12` 多线程、`intel_demand_` CPU 偏好核实）未动。
+  - **落地状态（E1-c 几何层，2026-12-04）**：第 ① 项的坐标层已抽出并可测——`apps/desktop/src/platform/windows/screen_capturer/cursor_composite_rect.h` 提供 `CursorImageMetrics()`（单色光标高度折半、热点读取）与 `PlanCursorComposite()`（虚拟屏幕坐标 → 纹理像素、热点平移、四边裁剪、越界返回不合成）。用例 `apps/desktop/tests/cursor_composite_rect_test.cpp`（32 条断言，覆盖负原点副屏、左右边缘裁剪、跨屏跳过、隐藏/空句柄、零尺寸纹理），`all 32 checks passed`。**着色器绘制与 D3D 资源管理未接**，仍需真机；HDR/旋转未适配。
+  - `intel_demand_->PrefersCpu()` 核实结论：它不是 Intel 专用开关，而是 minirtc 的 CPU 消费者反馈通道（`DxgiNv12Frame::Readback` 会 `RequestCpuFrames()`，2 秒内回落到 CPU 路径），**应保留**，审计第 ④ 项结案。
 
 ### 4.2 P1 延迟主线（严格串行）
 
@@ -507,3 +509,14 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | 覆盖 | 33 条断言：描述符 Y/UV 平面指针与 stride、`Acquire` 拒绝零与奇数尺寸、`CopyFrom` 拒绝空源/短源且只按几何拷贝、`max_cached_buffers=1` 时释放后的缓冲被下一次 `Acquire` 复用（指针相等）、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平 |
 | 结果 | `xmake -y -j 12 captured_nv12_frame_pool_test` → build ok 1.25s；运行输出 `all 33 checks passed`（exit 0） |
 | 未覆盖 | `ConvertFrame` 的 D3D 段（`Map`/`ARGBRotate`/`ARGBToNV12` 与光标合成）需要设备与真实桌面；实机帧龄对比仍待真实会话 |
+
+### 第十二轮（v12 → v13，GPU 光标合成的几何层）
+
+触发：E1 剩余项里收益最大的是 GPU 侧光标合成（把光标画进 `source_` 再走 `VideoProcessorBlt`，从而不必为"光标可见"回读整帧）。但真正的风险不在着色器，而在坐标：虚拟屏幕原点、热点、DPI 缩放、边缘裁剪，任何一处错了都表现为"光标画歪"，且无法用编译期手段发现。
+
+| 事项 | 结论 |
+| --- | --- |
+| 改动 | 新增 `apps/desktop/src/platform/windows/screen_capturer/cursor_composite_rect.h`：`CursorImageMetrics`（含单色光标高度折半）与 `PlanCursorComposite`（虚拟屏幕坐标 → 纹理像素、热点平移、四边裁剪、越界返回不合成） |
+| 用例 | `apps/desktop/tests/cursor_composite_rect_test.cpp`（target `cursor_composite_rect_test`）：32 条断言覆盖热点平移、左右边缘裁剪、负原点副屏、跨屏跳过、隐藏/空句柄、零尺寸纹理、单色光标高度 |
+| 结果 | `xmake -y -j 12 cursor_composite_rect_test` → ok 0.67s；运行 `all 32 checks passed` |
+| 未覆盖 | 着色器绘制本身（`PSSetShaderResources` + 全屏三角 + 光标纹理采样）与 D3D 资源生命周期仍需真机；HDR/旋转路径未适配 |
