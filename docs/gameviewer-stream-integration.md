@@ -188,6 +188,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - **分两步落地**：S1-B1（1-2 天）扩展读写 + 直连模式开关 + 单测（epoch 比较、扩展缺失时行为不变）；S1-B2（2-3 天）把 epoch 接进 `:1269-1271` 的放行条件，与 S3 的刷新周期对齐。**验收铁律**：旧对端（不发该扩展）行为必须逐字节不变——与 S0 的参数化同一原则。
   - **落地状态（2026-12-04，S1-B1 已实现）**：接收侧 `RtpPacket::Parse` 新增两字节格式解析（profile `0x1000`，元素 `id/len/data` + 32 位对齐填充，与既有一字节分支并存），`RtpPacket::GetRecoveryEpoch()` 返回 id 32 的四字节值；H.264 帧的三个入口（单 NAL、FU-A 分片、填充包）都把 epoch 记到 `PendingFrame::recovery_epoch` 上——挂在帧而非包上，因为一帧的所有包必须同值，不一致是发送端 bug 而非可合并状态。发送侧 `RtpPacketizer::SetRecoveryEpoch()` 在 `SendVideo` 每个关键帧自增一次 epoch 并写入 `AppendRecoveryEpochExtension()`：12 字节两字节头扩展（profile 4 + 元素 6 + 填充 2），仅 H.264 打包器实现，且 `ShouldAppendRecoveryEpoch()` 保证与 abs-send-time 互斥。开关是第九个旋钮 `recovery_epoch_extension`（INI `[transport]` 与 `CROSSDESK_TRANSPORT_RECOVERY_EPOCH_EXTENSION`），默认 0 → X 位不置位、线上逐字节不变。
   **S1-B2 第一步（代次铺满全帧 + 切换打点）已完成**：发送侧对每一帧都调 `SetRecoveryEpoch(enabled, recovery_epoch_)`（代次仍只在关键帧自增），使 delta 能表明"我属于哪个 IDR"；接收侧在帧放行时比较代次，变化则打 `Recovery epoch N released (previous=…, keyframe=…, waited_ms=…)`。**放行判定仍只认 IDR**：代次目前只用于观测"新 IDR 是否真的到达"，不参与放行——放行需要确认该代次的 IDR 已进入解码器参考链，接收侧看不到解码器状态，贸然按代次放行会把缺 IDR 的 delta 喂给解码器。
+  **用例覆盖（2026-12-04）**：`tests/rtp_packet/recovery_epoch_test.cpp` 增三条——一帧分片成多个 RTP 包时**每个包都带同一代次**（接收侧按帧存值，混帧会被判成发送端 bug）；连续两次 `SetRecoveryEpoch` 以最后一次为准；关闭后不再打扩展。加上原有 23 条共 26 条断言。
 
 #### S2 丢包恢复尾延迟（1-2 周，收益最直接）
 
