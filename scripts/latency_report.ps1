@@ -13,6 +13,8 @@
     Awaiting keyframe            how long the receiver waited for an IDR
     Recovery retry budget        adaptive retry switches
     Recovery hard deadline ...   schedules truncated by the deadline cap
+    Link setup                   ICE / DTLS / total connect time
+    First frame ...              encoder warm-up (sender) and wire-to-frame (receiver)
 
 .EXAMPLE
   .\latency_report.ps1 -Path logs\crossdesk.log
@@ -49,6 +51,8 @@ $keyframe = $null
 $retrySwitches = 0
 $retryLast = $null
 $clamped = 0
+$link = $null
+$firstFrame = $null
 
 foreach ($line in $lines) {
     $m = [regex]::Match($line, 'Send egress frame age: channel=(\S+) avg_ms=([\d.]+) p95_ms=([\d.]+) samples=(\d+)')
@@ -116,6 +120,34 @@ foreach ($line in $lines) {
         continue
     }
 
+    $m = [regex]::Match($line, 'Link setup: ice=(-?\d+)ms dtls=(-?\d+)ms total=(\d+)ms relay=([01])')
+    if ($m.Success) {
+        $link = [pscustomobject]@{
+            IceMs   = [int]$m.Groups[1].Value
+            DtlsMs  = [int]$m.Groups[2].Value
+            TotalMs = [int]$m.Groups[3].Value
+            Relay   = $m.Groups[4].Value -eq '1'
+        }
+        continue
+    }
+
+    $m = [regex]::Match($line, 'First frame: submit_to_encode=(\d+)ms keyframe=([01])')
+    if ($m.Success) {
+        if ($null -eq $firstFrame) { $firstFrame = [pscustomobject]@{} }
+        $firstFrame | Add-Member -NotePropertyName 'EncodeMs' -NotePropertyValue ([int]$m.Groups[1].Value) -Force
+        $firstFrame | Add-Member -NotePropertyName 'EncodeKey' -NotePropertyValue ($m.Groups[2].Value -eq '1') -Force
+        continue
+    }
+
+    $m = [regex]::Match($line, 'First frame: wire_to_frame=(\d+)ms size=(\d+) keyframe=([01])')
+    if ($m.Success) {
+        if ($null -eq $firstFrame) { $firstFrame = [pscustomobject]@{} }
+        $firstFrame | Add-Member -NotePropertyName 'WireMs' -NotePropertyValue ([int]$m.Groups[1].Value) -Force
+        $firstFrame | Add-Member -NotePropertyName 'Bytes' -NotePropertyValue ([int]$m.Groups[2].Value) -Force
+        $firstFrame | Add-Member -NotePropertyName 'WireKey' -NotePropertyValue ($m.Groups[3].Value -eq '1') -Force
+        continue
+    }
+
     if ($line -match 'Recovery hard deadline clamps the retry schedule') {
         $clamped++
     }
@@ -153,6 +185,22 @@ if ($retrySwitches -gt 0) {
     Write-Host ("  last: {0}" -f $retryLast)
 }
 
-if ($egress.Count -eq 0 -and $null -eq $capture -and $null -eq $upload -and $null -eq $keyframe -and $retrySwitches -eq 0) {
+if ($null -ne $link) {
+    Write-Host '== link setup (last line) =='
+    $route = if ($link.Relay) { 'relay' } else { 'direct' }
+    Write-Host ("  ice={0}ms dtls={1}ms total={2}ms route={3}" -f $link.IceMs, $link.DtlsMs, $link.TotalMs, $route)
+}
+
+if ($null -ne $firstFrame) {
+    Write-Host '== first frame =='
+    if ($null -ne $firstFrame.PSObject.Properties['EncodeMs']) {
+        Write-Host ("  encoder warm-up: {0}ms (key={1})" -f $firstFrame.EncodeMs, $firstFrame.EncodeKey)
+    }
+    if ($null -ne $firstFrame.PSObject.Properties['WireMs']) {
+        Write-Host ("  wire to frame:   {0}ms (size={1}, key={2})" -f $firstFrame.WireMs, $firstFrame.Bytes, $firstFrame.WireKey)
+    }
+}
+
+if ($egress.Count -eq 0 -and $null -eq $capture -and $null -eq $upload -and $null -eq $keyframe -and $retrySwitches -eq 0 -and $null -eq $link -and $null -eq $firstFrame) {
     Write-Host 'no latency gauge lines found in this log'
 }

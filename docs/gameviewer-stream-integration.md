@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v24，2026-12 第二十三轮"建链段打点"后）变更摘要**
+> **本版（v25，2026-12 第二十四轮"读日志脚本补首帧"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -27,6 +27,7 @@
 > 22. **第二十一轮（v21 → v22，首帧第一段打点）**：接收侧记首个 RTP 包到第一帧交给解码器的耗时（`First frame: wire_to_frame`），S6 的首帧时间从此可以拆段归因。
 > 23. **第二十二轮（v22 → v23，发送侧首帧）**：记"首帧提交 → 编码完成"的冷启动耗时（`First frame: submit_to_encode`），首帧账本四段齐（建链/编码冷启动/线上/呈现）；顺带记下 Windows 编码器不写 `EncodedTimestamp` 这个坑。
 > 24. **第二十三轮（v23 → v24，建链段打点）**：`Link setup: ice=…ms dtls=…ms total=…ms relay=…`，首帧账本四段全部有读数；同时记下"dtls 会随断网清零、ice 不会"这个不对称。
+> 25. **第二十四轮（v24 → v25，读日志脚本补首帧/建链）**：`latency_report.ps1` 认到八种行，新增 "link setup" 与 "first frame" 两段输出；同时把 §4.5 的"五处/六行"口径改成"八处/八行"。
 
 ## 1. 结论摘要
 
@@ -332,14 +333,14 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 ### 4.5 读日志：`scripts/latency_report.ps1`
 
-S0 之后打点已经散在五处，但要回答"这一轮到底慢在哪"得同时看六行日志。脚本把它们收成一段输出：
+S0 之后打点已经散在八处，但要回答"这一轮到底慢在哪"得同时看八行日志。脚本把它们收成一段输出：
 
 ```powershell
 .\scripts\latency_report.ps1 -Path logs\crossdesk.log            # 全部通道
 .\scripts\latency_report.ps1 -Path logs\crossdesk.log -Channel video-1
 ```
 
-它认这六种行（都无需改代码，现有构建就有）：
+它认这八种行（都无需改代码，现有构建就有）：
 
 | 行 | 回答什么问题 | 何时才有 |
 | --- | --- | --- |
@@ -349,6 +350,8 @@ S0 之后打点已经散在五处，但要回答"这一轮到底慢在哪"得同
 | `Awaiting keyframe: … max_ms=… over_2s=… buckets[...]` | 丢包后等了多久关键帧（S1/S2 的判据） | 发生过恢复（S1 打点） |
 | `Recovery retry budget: retries=… schedule=… rtt_ms=…` | 自适应重试在切换档位 | 开了 `adaptive_recovery_retries`（S2） |
 | `Recovery hard deadline clamps the retry schedule` | 截止把重试表截短了（说好的 4 次只发得出 3 次） | 同上 |
+| `Link setup: ice=…ms dtls=…ms total=…ms relay=…` | 建链三段各花多久、走的是直连还是中继（S6） | 每次建链一次 |
+| `First frame: submit_to_encode=…ms` / `First frame: wire_to_frame=…ms` | 首帧的编码冷启动与接收侧线上段（S6） | 每次会话首个关键帧 |
 
 用法上有一条容易踩：`Send egress frame age` 里 `samples` 是 10 s 窗口的帧数，若远小于 `帧率 × 10`，说明发送侧根本没按预期频率出帧（编码掉帧或渲染没跟上），先看这个比值再看延迟。
 ### 4.6 明确不做（Non-goals）
@@ -672,3 +675,12 @@ S0 之后打点已经散在五处，但要回答"这一轮到底慢在哪"得同
 | 做法 | 构造时 `link_began_ms_`，`UpdateNetworkAvaliablity(true)` 首次记 `ice_ready_ms_`，`OnDtlsHandshakeDone` 记 `dtls_ready_ms_`，传输首次可用时打 `Link setup: ice/dtls/total/relay` |
 | 细节 | `dtls_ready_` 会在网络断开时被清零而 ICE 不会，所以只在该步首次为真时打点，重连不重复计数 |
 | 未覆盖 | ICE candidate 收集与打洞的重试次数仍未记录；relay 与 direct 的建链耗时差异要靠 `relay=` 字段分组统计 |
+
+### 第二十四轮（v24 → v25，读日志脚本覆盖首帧/建链）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | 前三轮新增的 `Link setup`、`First frame` 两种行脚本不认，读首帧还得手翻日志 |
+| 做法 | 两条新解析 + "== link setup =="、"== first frame ==" 两段输出；`-Channel` 不作用于这两种全局行 |
+| 验证 | 合成日志跑通（ice=412/dtls=489/total=521/direct、warm-up 38ms、wire 96ms、size=18234）；空日志仍报 no samples |
+| 未覆盖 | `NVENC upload` 段只在 CUDA 构建出现，脚本已认但本机日志里不会有 |
