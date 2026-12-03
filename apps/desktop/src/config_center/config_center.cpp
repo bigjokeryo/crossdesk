@@ -1013,6 +1013,8 @@ void ConfigCenter::ApplyTransportTuning(MiniRtcParams* params) const {
       ReadTransportOverride("CROSSDESK_TRANSPORT_PACER_BURST_INTERVAL_MS");
   params->pacer_queue_time_limit_ms =
       ReadTransportOverride("CROSSDESK_TRANSPORT_PACER_QUEUE_TIME_LIMIT_MS");
+  params->adaptive_recovery_retries =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_ADAPTIVE_RECOVERY_RETRIES");
 }
 bool ConfigCenter::IsForceRelay() const {
   return turn_mode_ == TURN_MODE::FORCE_UDP || turn_mode_ == TURN_MODE::FORCE_TCP;
