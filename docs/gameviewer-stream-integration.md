@@ -158,6 +158,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 注意 `soft_deadline`（`clamp(2*RTT+30, 100, 500)`）**不让任何帧出队**：`:1299-1312` 里它只做"升级 NACK 强度"与"soft+确认窗口后发 soft FIR"两件事。因此上一版 line 71 只调 soft 的公式拿不到 P95 收益——旋钮在 hard。
 
+- **落地状态（2026-12-04，S2 第 1 条的第一层已实现）**：`src/qos/video_recovery_timing.h` 新增 `RecoveryRetryScheduleMs(rtt_ms, max_retries)` 与 `HardFrameRecoveryDeadlineMsFromSchedule(rtt_ms, max_retries, min_ms = 150, max_ms = 600)`——把"重试表总时长 + 1×RTT"直接算成硬截止，取代原来那条独立的经验直线。`RtpVideoReceiver::GetFrameRecoveryTiming()` 在**未显式给 `hard_recovery_deadline_ms`** 时，若 `nack_max_retries > 0` 就改用该函数（`rtp_video_receiver.cpp:908-918`），两个旋钮因此天生成对：改重试次数，截止时间自动跟着走。换算示例：RTT 100 ms + 3 次表 → `0x/1x/2x` 共 3×RTT，再留 1×RTT 返程 → 400 ms（旧公式 580 ms）；RTT 20 ms + 4 次表 → 120 ms 被下限提到 150 ms（旧 350 ms）。默认全 0 时逐字节保持旧行为。**已知取舍**：上限 600 ms 意味着 RTT 很高（如 500 ms）且重试表较长时，最后一次重试会落在截止之后而永不发出——这是有意选"少一次无效重试、少 400 ms 尾延迟"，不是遗漏。
 - 实施：
   1. **hard 与 NACK 重试表成对下调**。`:52-55` 的注释说明 hard 的 `5×RTT` 正是照 `0x/1x/2x/4x` 重试表留出的"最后一次 RTX 返程"窗口，所以两者必须联动：重试表压到 `0x/1x/2x` 时，`hard = clamp(3*RTT + 40, 150, 600)`（RTT 40 ms → 160 ms；RTT 100 ms → 340 ms）。**单改 hard 不改重试表必然放大 IDR 率**（就是 §6 风险描述的风暴）。
   2. **按路径分段而非全局一刀切**：LAN/低 RTT 用 3 次表；高 RTT（>150 ms）或高丢包（>5%）路径保留 4 次表——`NackRetryRttMultiplier`（`:23-36`）已有 `has_rtt_sample` 分支，按同一套判据扩展即可。
