@@ -41,13 +41,10 @@ std::shared_ptr<CapturedNv12FramePool> CapturedNv12FramePool::Create(
 CapturedNv12FramePool::CapturedNv12FramePool(size_t max_cached_buffers)
     : max_cached_buffers_(max_cached_buffers) {}
 
-CapturedNv12Frame* CapturedNv12FramePool::CopyFrom(const uint8_t* data,
-                                                   size_t size,
-                                                   uint32_t width,
-                                                   uint32_t height) {
+CapturedNv12Frame* CapturedNv12FramePool::Acquire(uint32_t width,
+                                                  uint32_t height) {
   size_t required_size = 0;
-  if (!data || !GetNv12Size(width, height, &required_size) ||
-      size < required_size) {
+  if (!GetNv12Size(width, height, &required_size)) {
     return nullptr;
   }
 
@@ -78,12 +75,29 @@ CapturedNv12Frame* CapturedNv12FramePool::CopyFrom(const uint8_t* data,
 
   try {
     storage.resize(required_size);
-    std::memcpy(storage.data(), data, required_size);
     return new CapturedNv12Frame(shared_from_this(), std::move(storage), width,
                                  height);
   } catch (...) {
     return nullptr;
   }
+}
+
+CapturedNv12Frame* CapturedNv12FramePool::CopyFrom(const uint8_t* data,
+                                                   size_t size,
+                                                   uint32_t width,
+                                                   uint32_t height) {
+  size_t required_size = 0;
+  if (!data || !GetNv12Size(width, height, &required_size) ||
+      size < required_size) {
+    return nullptr;
+  }
+
+  CapturedNv12Frame* frame = Acquire(width, height);
+  if (frame == nullptr) {
+    return nullptr;
+  }
+  std::memcpy(frame->MutablePixels(), data, required_size);
+  return frame;
 }
 
 void CapturedNv12FramePool::Recycle(std::vector<uint8_t> storage) {

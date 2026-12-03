@@ -28,6 +28,8 @@
 namespace crossdesk {
 
 class CursorFrameCompositor;
+class CapturedNv12Frame;
+class CapturedNv12FramePool;
 class DxgiNv12Frames;
 class HdrToneMapper;
 class IntelCaptureDemand;
@@ -74,9 +76,14 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   bool CreateDuplicationForMonitor(int monitor_index);
   void CaptureLoop();
   bool QueueReadback(ID3D11Texture2D* texture, bool cursor_embedded);
+  // Converts the staging texture to NV12. When a pool is supplied the result
+  // is written straight into a pooled frame, which removes the extra full-frame
+  // copy that used to happen when the frame was handed to the encoder.
   HRESULT ConvertFrame(ID3D11Texture2D* staging, int frame_monitor,
                        const FrameCursor& cursor, bool* cursor_embedded,
-                       CursorFrameCompositor& compositor);
+                       CursorFrameCompositor& compositor,
+                       CapturedNv12FramePool* pool,
+                       CapturedNv12Frame** out_frame);
   void ReleaseDuplication();
   HRESULT ReleaseAcquiredFrame();
 

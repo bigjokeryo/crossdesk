@@ -33,6 +33,11 @@ class CapturedNv12FramePool final
   CapturedNv12Frame* CopyFrom(const uint8_t* data, size_t size,
                               uint32_t width, uint32_t height);
 
+  // Allocates a frame without copying, so a producer can convert straight into
+  // the buffer the consumer will read. The caller owns one reference and must
+  // fill every byte up to CapturedNv12Frame::PixelBytes().
+  CapturedNv12Frame* Acquire(uint32_t width, uint32_t height);
+
  private:
   explicit CapturedNv12FramePool(size_t max_cached_buffers);
   void Recycle(std::vector<uint8_t> storage);
@@ -48,6 +53,10 @@ class CapturedNv12Frame final {
  public:
   const MiniRtcNativeVideoFrame* Descriptor() const { return &descriptor_; }
   size_t Size() const { return storage_.size(); }
+  // Writable NV12 storage for a frame obtained from
+  // CapturedNv12FramePool::Acquire.
+  uint8_t* MutablePixels() { return storage_.data(); }
+  size_t PixelBytes() const { return storage_.size(); }
 
   void AddRef();
   void Release();

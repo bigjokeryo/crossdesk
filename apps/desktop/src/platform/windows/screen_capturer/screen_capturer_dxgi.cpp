@@ -413,7 +413,9 @@ bool ScreenCapturerDxgi::QueueReadback(ID3D11Texture2D* texture, bool cursor_emb
 
 HRESULT ScreenCapturerDxgi::ConvertFrame(ID3D11Texture2D* staging, int frame_monitor,
                                          const FrameCursor& cursor, bool* cursor_embedded,
-                                         CursorFrameCompositor& compositor) {
+                                         CursorFrameCompositor& compositor,
+                                         CapturedNv12FramePool* pool,
+                                         CapturedNv12Frame** out_frame) {
   *cursor_embedded = false;
   D3D11_TEXTURE2D_DESC src_desc{};
   staging->GetDesc(&src_desc);
@@ -474,21 +476,37 @@ HRESULT ScreenCapturerDxgi::ConvertFrame(ID3D11Texture2D* staging, int frame_mon
     }
   }
 
-  int nv12_size = even_width * even_height * 3 / 2;
-  if (!nv12_frame_ || nv12_width_ != even_width ||
-      nv12_height_ != even_height) {
-    delete[] nv12_frame_;
-    nv12_frame_ = new unsigned char[nv12_size];
-    nv12_width_ = even_width;
-    nv12_height_ = even_height;
+  if (out_frame != nullptr) *out_frame = nullptr;
+  unsigned char* destination = nullptr;
+  if (pool != nullptr && out_frame != nullptr) {
+    CapturedNv12Frame* frame = pool->Acquire(even_width, even_height);
+    if (frame != nullptr) {
+      *out_frame = frame;
+      destination = frame->MutablePixels();
+    }
   }
+  if (destination == nullptr) {
+    int nv12_size = even_width * even_height * 3 / 2;
+    if (!nv12_frame_ || nv12_width_ != even_width ||
+        nv12_height_ != even_height) {
+      delete[] nv12_frame_;
+      nv12_frame_ = new unsigned char[nv12_size];
+    }
+    destination = nv12_frame_;
+  }
+  nv12_width_ = even_width;
+  nv12_height_ = even_height;
 
   const int converted =
-      libyuv::ARGBToNV12(pixels, stride, nv12_frame_, even_width,
-                         nv12_frame_ + even_width * even_height, even_width,
+      libyuv::ARGBToNV12(pixels, stride, destination, even_width,
+                         destination + even_width * even_height, even_width,
                          even_width, even_height);
 
   d3d_context_->Unmap(staging, 0);
+  if (converted != 0 && out_frame != nullptr && *out_frame != nullptr) {
+    (*out_frame)->Release();
+    *out_frame = nullptr;
+  }
   return converted == 0 ? S_OK : E_FAIL;
 }
 
@@ -661,17 +679,22 @@ void ScreenCapturerDxgi::CaptureLoop() {
       const auto& slot = readback_[read_slot_];
       const auto cursor = read_cursor(slot.cursor_embedded);
       bool embedded = false;
+      CapturedNv12Frame* converted_frame = nullptr;
       const auto convert_start = std::chrono::steady_clock::now();
       const HRESULT hr = ConvertFrame(slot.texture.Get(), frame_monitor, cursor,
-                                      &embedded, cursor_compositor);
-      if (SUCCEEDED(hr)) {
+                                      &embedded, cursor_compositor, cpu_pool.get(),
+                                      &converted_frame);
+      // The frame handed to the encoder is the one the pool just produced; the
+      // old two-step (convert into a scratch buffer, then copy) is gone.
+      const HRESULT convert_hr = hr;
+      if (SUCCEEDED(convert_hr)) {
         convert_us_accum_ += static_cast<int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - convert_start)
                 .count());
         ++convert_samples_;
       }
-      if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+      if (convert_hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         // An idle desktop may never submit another copy. Submit outstanding
         // work and retry this same slot at the next tick without blocking.
         d3d_context_->Flush();
@@ -679,10 +702,12 @@ void ScreenCapturerDxgi::CaptureLoop() {
       }
       read_slot_ = 1 - read_slot_;
       --pending_readbacks_;
-      cached_frame_valid = SUCCEEDED(hr);
+      cached_frame_valid = SUCCEEDED(convert_hr);
       if (cached_frame_valid) {
-        cached_cpu.reset();
+        cached_cpu.reset(converted_frame);
         publish(cursor, embedded, true);
+      } else if (converted_frame != nullptr) {
+        converted_frame->Release();
       }
     };
     const auto deliver_cached = [&](bool pointer_shape_changed) {
@@ -712,9 +737,11 @@ void ScreenCapturerDxgi::CaptureLoop() {
       }
       bool embedded = cached_gpu ? cursor.already_embedded : cached_cursor_embedded;
       if (!cached_gpu && (redraw || (cursor.draw && !embedded))) {
+        CapturedNv12Frame* converted_frame = nullptr;
         const auto convert_start = std::chrono::steady_clock::now();
         const HRESULT hr = ConvertFrame(last_read.texture.Get(), frame_monitor,
-                                        cursor, &embedded, cursor_compositor);
+                                        cursor, &embedded, cursor_compositor,
+                                        cpu_pool.get(), &converted_frame);
         if (SUCCEEDED(hr)) {
           convert_us_accum_ += static_cast<int64_t>(
               std::chrono::duration_cast<std::chrono::microseconds>(
@@ -723,10 +750,11 @@ void ScreenCapturerDxgi::CaptureLoop() {
           ++convert_samples_;
         }
         if (FAILED(hr)) {
+          if (converted_frame != nullptr) converted_frame->Release();
           if (hr != DXGI_ERROR_WAS_STILL_DRAWING) cached_frame_valid = false;
           return;
         }
-        cached_cpu.reset();
+        cached_cpu.reset(converted_frame);
       }
       publish(cursor, embedded, redraw);
     };
