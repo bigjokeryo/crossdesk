@@ -1032,6 +1032,8 @@ std::string ConfigCenter::GetDefaultServerHost() const {
   return signal_server_host_default_;
 }
 
+  params->recovery_epoch_extension =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_RECOVERY_EPOCH_EXTENSION");
 int ConfigCenter::GetDefaultSignalServerPort() const {
   return server_port_default_;
 }
