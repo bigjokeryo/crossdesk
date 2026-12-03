@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v27，2026-12 第二十六轮"候选类型汇总"后）变更摘要**
+> **本版（v28，2026-12 第二十七轮"代次铺满全帧"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -30,6 +30,7 @@
 > 25. **第二十四轮（v24 → v25，读日志脚本补首帧/建链）**：`latency_report.ps1` 认到八种行，新增 "link setup" 与 "first frame" 两段输出；同时把 §4.5 的"五处/六行"口径改成"八处/八行"。
 > 26. **第二十五轮（v25 → v26，ICE 尝试计数）**：`ICE path usable: checks=… selected_pairs=…` + `Selected ICE path` 追加 `attempt=/since_start=`，区分"打洞失败"与"只给了 relay"；脚本同步认这行。
 > 27. **第二十六轮（v26 → v27，候选类型汇总）**：`ICE candidates ready: local … | remote …` 按 host/srflx/prflx/relay 计数，补齐"试了哪些"的上一级问题——"双方各自给了哪些"。
+> 28. **第二十七轮（v27 → v28，代次铺满全帧）**：代次从"只打关键帧"改为"每帧都打、关键帧才自增"，接收侧在放行时比较并打 `Recovery epoch N released`；放行判定仍只认 IDR，先拿证据。
 
 ## 1. 结论摘要
 
@@ -182,7 +183,8 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - **方案 2：数据通道旁路信令（否决）**。每帧一条 SCTP 消息声明 epoch：不改进 RTP 解析，但 60 条/秒的额外消息与 RTP 走不同队列，信令先到会提前放行、后到会让放行迟一帧，且丢一条消息就失效——把一个"帧内可判定"的问题变成了"跨通道一致性"问题。
   - **方案 3：H.264 SEI recovery point（否决）**。零协议改动最诱人，但要求编码器主动发 SEI：OpenH264 在上游的 SCREEN_CONTENT_REAL_TIME 分支被强制关掉 LTR（见 S3），NVENC 不提供 recovery-point SEI 注入点；自己复习 SEI 与自建 RTP 扩展工作量相当，却多一层"解码器是否消费该 SEI"的不确定性。
   - **分两步落地**：S1-B1（1-2 天）扩展读写 + 直连模式开关 + 单测（epoch 比较、扩展缺失时行为不变）；S1-B2（2-3 天）把 epoch 接进 `:1269-1271` 的放行条件，与 S3 的刷新周期对齐。**验收铁律**：旧对端（不发该扩展）行为必须逐字节不变——与 S0 的参数化同一原则。
-  - **落地状态（2026-12-04，S1-B1 已实现）**：接收侧 `RtpPacket::Parse` 新增两字节格式解析（profile `0x1000`，元素 `id/len/data` + 32 位对齐填充，与既有一字节分支并存），`RtpPacket::GetRecoveryEpoch()` 返回 id 32 的四字节值；H.264 帧的三个入口（单 NAL、FU-A 分片、填充包）都把 epoch 记到 `PendingFrame::recovery_epoch` 上——挂在帧而非包上，因为一帧的所有包必须同值，不一致是发送端 bug 而非可合并状态。发送侧 `RtpPacketizer::SetRecoveryEpoch()` 在 `SendVideo` 每个关键帧自增一次 epoch 并写入 `AppendRecoveryEpochExtension()`：12 字节两字节头扩展（profile 4 + 元素 6 + 填充 2），仅 H.264 打包器实现，且 `ShouldAppendRecoveryEpoch()` 保证与 abs-send-time 互斥。开关是第九个旋钮 `recovery_epoch_extension`（INI `[transport]` 与 `CROSSDESK_TRANSPORT_RECOVERY_EPOCH_EXTENSION`），默认 0 → X 位不置位、线上逐字节不变。B2（放行条件泛化）未做。
+  - **落地状态（2026-12-04，S1-B1 已实现）**：接收侧 `RtpPacket::Parse` 新增两字节格式解析（profile `0x1000`，元素 `id/len/data` + 32 位对齐填充，与既有一字节分支并存），`RtpPacket::GetRecoveryEpoch()` 返回 id 32 的四字节值；H.264 帧的三个入口（单 NAL、FU-A 分片、填充包）都把 epoch 记到 `PendingFrame::recovery_epoch` 上——挂在帧而非包上，因为一帧的所有包必须同值，不一致是发送端 bug 而非可合并状态。发送侧 `RtpPacketizer::SetRecoveryEpoch()` 在 `SendVideo` 每个关键帧自增一次 epoch 并写入 `AppendRecoveryEpochExtension()`：12 字节两字节头扩展（profile 4 + 元素 6 + 填充 2），仅 H.264 打包器实现，且 `ShouldAppendRecoveryEpoch()` 保证与 abs-send-time 互斥。开关是第九个旋钮 `recovery_epoch_extension`（INI `[transport]` 与 `CROSSDESK_TRANSPORT_RECOVERY_EPOCH_EXTENSION`），默认 0 → X 位不置位、线上逐字节不变。
+  **S1-B2 第一步（代次铺满全帧 + 切换打点）已完成**：发送侧对每一帧都调 `SetRecoveryEpoch(enabled, recovery_epoch_)`（代次仍只在关键帧自增），使 delta 能表明"我属于哪个 IDR"；接收侧在帧放行时比较代次，变化则打 `Recovery epoch N released (previous=…, keyframe=…)`。**放行判定仍只认 IDR**：代次目前只用于观测"新 IDR 是否真的到达"，不参与放行——放行需要确认该代次的 IDR 已进入解码器参考链，接收侧看不到解码器状态，贸然按代次放行会把缺 IDR 的 delta 喂给解码器。
 
 #### S2 丢包恢复尾延迟（1-2 周，收益最直接）
 
@@ -335,14 +337,14 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 ### 4.5 读日志：`scripts/latency_report.ps1`
 
-S0 之后打点已经散在十处，但要回答"这一轮到底慢在哪"得同时看十行日志。脚本把它们收成一段输出：
+S0 之后打点已经散在十一处，但要回答"这一轮到底慢在哪"得同时看十一行日志。脚本把它们收成一段输出：
 
 ```powershell
 .\scripts\latency_report.ps1 -Path logs\crossdesk.log            # 全部通道
 .\scripts\latency_report.ps1 -Path logs\crossdesk.log -Channel video-1
 ```
 
-它认这十种行（都无需改代码，现有构建就有）：
+它认这十一种行（都无需改代码，现有构建就有）：
 
 | 行 | 回答什么问题 | 何时才有 |
 | --- | --- | --- |
@@ -352,6 +354,7 @@ S0 之后打点已经散在十处，但要回答"这一轮到底慢在哪"得同
 | `Awaiting keyframe: … max_ms=… over_2s=… buckets[...]` | 丢包后等了多久关键帧（S1/S2 的判据） | 发生过恢复（S1 打点） |
 | `Recovery retry budget: retries=… schedule=… rtt_ms=…` | 自适应重试在切换档位 | 开了 `adaptive_recovery_retries`（S2） |
 | `Recovery hard deadline clamps the retry schedule` | 截止把重试表截短了（说好的 4 次只发得出 3 次） | 同上 |
+| `Recovery epoch N released (previous=…, keyframe=…)` | 丢包放弃之后，携带新代次的关键帧究竟有没有到——S1-B2 的直接证据 | 开了 `recovery_epoch_extension` 且发生过代次切换（S1-B2 打点） |
 | `ICE path usable: checks=… selected_pairs=…` | 打洞重试了几轮、选中过几条路径——区分"没打通"与"本来就只给了 relay" | 每次 ICE 首次可用 |
 | `ICE candidates ready: local host=… srflx=… prflx=… relay=… \| remote …` | 双方各提供了哪几类候选——`relay=0` 却选中 relay 说明本端没有直连候选 | 远端 gathering 完成时 |
 | `Link setup: ice=…ms dtls=…ms total=…ms relay=…` | 建链三段各花多久、走的是直连还是中继（S6） | 每次建链一次 |
@@ -707,3 +710,13 @@ S0 之后打点已经散在十处，但要回答"这一轮到底慢在哪"得同
 | 做法 | `IceAgent::LogCandidateSummary(reason)` 用 `nice_agent_get_local_candidates`/`nice_agent_get_remote_candidates` 按类型计数（host/srflx/prflx/relay），在远端 gathering 完成时打一行；`g_slist_free_full(..., nice_candidate_free)` 释放 |
 | 验证 | `minirtc` ok 23.9s；脚本用含候选行的合成日志跑通，输出 `candidates: local h2/s1/p0/r1 remote h1/s1/p0/r0` |
 | 未覆盖 | 仍不记录每候选项的地址与优先级（只到类型级）；prflx 通常要等对端探测才出现，首次汇总多半是 0 |
+
+### 第二十七轮（v27 → v28，代次铺满全帧）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | 代次原来只打在关键帧上，后续 delta 没有代次，接收侧无法回答"这条 delta 属于我刚拿到的新 IDR 吗" |
+| 做法 | 发送侧改成对每一帧调用 `SetRecoveryEpoch(enabled, recovery_epoch_)`（代次本身仍只在关键帧自增）；接收侧新增 `ObserveRecoveryEpoch`，帧放行时若代次变化打一行 |
+| 为什么先不放行 | 放行要能确认"该代次的 IDR 已进参考链"，接收侧看不到解码器状态；先收集证据（新 IDR 到不到、迟到多少），再决定放行规则 |
+| 验证 | `minirtc` ok 16.9s；`minirtc_recovery_epoch_test` 23 条断言仍全 PASS（packetizer 本来就与关键帧无关，这次只是把发送侧的 `&& is_key_frame` 去掉）；脚本用合成日志跑通 `changes=2` |
+| 未覆盖 | 代次切换没有时间戳，算不出"放弃到新 IDR 之间隔了多久"；需要再补一个时刻再谈 P95 |

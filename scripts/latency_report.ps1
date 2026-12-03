@@ -53,6 +53,8 @@ $retryLast = $null
 $clamped = 0
 $link = $null
 $firstFrame = $null
+$epochChanges = 0
+$epochLast = $null
 
 foreach ($line in $lines) {
     $m = [regex]::Match($line, 'Send egress frame age: channel=(\S+) avg_ms=([\d.]+) p95_ms=([\d.]+) samples=(\d+)')
@@ -167,6 +169,13 @@ foreach ($line in $lines) {
         continue
     }
 
+    $m = [regex]::Match($line, 'Recovery epoch (\d+) released \(previous=([^,]+), keyframe=([01])\)')
+    if ($m.Success) {
+        $epochChanges++
+        $epochLast = $m.Groups[0].Value
+        continue
+    }
+
     if ($line -match 'Recovery hard deadline clamps the retry schedule') {
         $clamped++
     }
@@ -202,6 +211,12 @@ if ($retrySwitches -gt 0) {
     Write-Host '== recovery retry budget =='
     Write-Host ("  switches={0} clamped={1}" -f $retrySwitches, $clamped)
     Write-Host ("  last: {0}" -f $retryLast)
+}
+
+if ($epochChanges -gt 0) {
+    Write-Host '== recovery epochs released =='
+    Write-Host ("  changes={0}" -f $epochChanges)
+    Write-Host ("  last: {0}" -f $epochLast)
 }
 
 if ($null -ne $link) {
