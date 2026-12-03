@@ -120,6 +120,16 @@ foreach ($line in $lines) {
         continue
     }
 
+    $m = [regex]::Match($line, 'ICE candidates \w+: local host=(\d+) srflx=(\d+) prflx=(\d+) relay=(\d+) \| remote host=(\d+) srflx=(\d+) prflx=(\d+) relay=(\d+)')
+    if ($m.Success) {
+        if ($null -eq $link) { $link = [pscustomobject]@{} }
+        $summary = 'local h{0}/s{1}/p{2}/r{3} remote h{4}/s{5}/p{6}/r{7}' -f `
+            $m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value, `
+            $m.Groups[5].Value, $m.Groups[6].Value, $m.Groups[7].Value, $m.Groups[8].Value
+        $link | Add-Member -NotePropertyName 'Candidates' -NotePropertyValue $summary -Force
+        continue
+    }
+
     $m = [regex]::Match($line, 'ICE path usable: checks=(\d+) selected_pairs=(\d+)')
     if ($m.Success) {
         if ($null -eq $link) {
@@ -197,6 +207,9 @@ if ($retrySwitches -gt 0) {
 if ($null -ne $link) {
     Write-Host '== link setup (last line) =='
     $route = if ($link.Relay) { 'relay' } else { 'direct' }
+    if ($null -ne $link.PSObject.Properties['Candidates']) {
+        Write-Host ("  candidates: {0}" -f $link.Candidates)
+    }
     if ($null -ne $link.PSObject.Properties['Checks']) {
         Write-Host ("  hole punching: checks={0} selected_pairs={1} ({2})" -f $link.Checks, $link.Pairs, $route)
     }

@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v26，2026-12 第二十五轮"ICE 尝试计数"后）变更摘要**
+> **本版（v27，2026-12 第二十六轮"候选类型汇总"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -29,6 +29,7 @@
 > 24. **第二十三轮（v23 → v24，建链段打点）**：`Link setup: ice=…ms dtls=…ms total=…ms relay=…`，首帧账本四段全部有读数；同时记下"dtls 会随断网清零、ice 不会"这个不对称。
 > 25. **第二十四轮（v24 → v25，读日志脚本补首帧/建链）**：`latency_report.ps1` 认到八种行，新增 "link setup" 与 "first frame" 两段输出；同时把 §4.5 的"五处/六行"口径改成"八处/八行"。
 > 26. **第二十五轮（v25 → v26，ICE 尝试计数）**：`ICE path usable: checks=… selected_pairs=…` + `Selected ICE path` 追加 `attempt=/since_start=`，区分"打洞失败"与"只给了 relay"；脚本同步认这行。
+> 27. **第二十六轮（v26 → v27，候选类型汇总）**：`ICE candidates ready: local … | remote …` 按 host/srflx/prflx/relay 计数，补齐"试了哪些"的上一级问题——"双方各自给了哪些"。
 
 ## 1. 结论摘要
 
@@ -334,14 +335,14 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 ### 4.5 读日志：`scripts/latency_report.ps1`
 
-S0 之后打点已经散在九处，但要回答"这一轮到底慢在哪"得同时看九行日志。脚本把它们收成一段输出：
+S0 之后打点已经散在十处，但要回答"这一轮到底慢在哪"得同时看十行日志。脚本把它们收成一段输出：
 
 ```powershell
 .\scripts\latency_report.ps1 -Path logs\crossdesk.log            # 全部通道
 .\scripts\latency_report.ps1 -Path logs\crossdesk.log -Channel video-1
 ```
 
-它认这九种行（都无需改代码，现有构建就有）：
+它认这十种行（都无需改代码，现有构建就有）：
 
 | 行 | 回答什么问题 | 何时才有 |
 | --- | --- | --- |
@@ -352,6 +353,7 @@ S0 之后打点已经散在九处，但要回答"这一轮到底慢在哪"得同
 | `Recovery retry budget: retries=… schedule=… rtt_ms=…` | 自适应重试在切换档位 | 开了 `adaptive_recovery_retries`（S2） |
 | `Recovery hard deadline clamps the retry schedule` | 截止把重试表截短了（说好的 4 次只发得出 3 次） | 同上 |
 | `ICE path usable: checks=… selected_pairs=…` | 打洞重试了几轮、选中过几条路径——区分"没打通"与"本来就只给了 relay" | 每次 ICE 首次可用 |
+| `ICE candidates ready: local host=… srflx=… prflx=… relay=… \| remote …` | 双方各提供了哪几类候选——`relay=0` 却选中 relay 说明本端没有直连候选 | 远端 gathering 完成时 |
 | `Link setup: ice=…ms dtls=…ms total=…ms relay=…` | 建链三段各花多久、走的是直连还是中继（S6） | 每次建链一次 |
 | `First frame: submit_to_encode=…ms` / `First frame: wire_to_frame=…ms` | 首帧的编码冷启动与接收侧线上段（S6） | 每次会话首个关键帧 |
 
@@ -696,3 +698,12 @@ S0 之后打点已经散在九处，但要回答"这一轮到底慢在哪"得同
 | 踩坑 | 枚举名是 `NICE_COMPONENT_STATE_CONNECTING`（C2065 报错后确认），libnice 里没有 `CHECKING` |
 | 验证 | `minirtc` ok 15.8s、`crossdesk` ok 53.6s；脚本用含 `checks=1 selected_pairs=2 relay` 的合成日志跑通 |
 | 未覆盖 | 不记录具体候选对（foundation/优先级），只看得到"试了几轮"；relay 与 direct 的耗时差仍要按 `relay=` 分组统计 |
+
+### 第二十六轮（v26 → v27，候选类型汇总）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | 上一轮的"未覆盖"里写着看不到试了哪些候选；`relay=1` 但没有 srflx/relay 候选时，是"本端没给"还是"对端没给"分不清 |
+| 做法 | `IceAgent::LogCandidateSummary(reason)` 用 `nice_agent_get_local_candidates`/`nice_agent_get_remote_candidates` 按类型计数（host/srflx/prflx/relay），在远端 gathering 完成时打一行；`g_slist_free_full(..., nice_candidate_free)` 释放 |
+| 验证 | `minirtc` ok 23.9s；脚本用含候选行的合成日志跑通，输出 `candidates: local h2/s1/p0/r1 remote h1/s1/p0/r0` |
+| 未覆盖 | 仍不记录每候选项的地址与优先级（只到类型级）；prflx 通常要等对端探测才出现，首次汇总多半是 0 |
