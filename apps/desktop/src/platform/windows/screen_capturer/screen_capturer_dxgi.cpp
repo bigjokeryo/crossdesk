@@ -336,7 +336,14 @@ bool ScreenCapturerDxgi::CreateDuplicationForMonitor(int monitor_index) {
   }
   DXGI_ADAPTER_DESC adapter_desc{};
   output_adapter->GetDesc(&adapter_desc);
-  if (rotation_ == DXGI_MODE_ROTATION_IDENTITY || rotation_ == DXGI_MODE_ROTATION_UNSPECIFIED) {
+  // The GPU frame path hands the desktop texture straight to the encoder, so
+  // it only covers what this wrapper can express: unrotated and SDR. Rotated
+  // outputs need the CPU rotate, and HDR needs the tone mapper, which only
+  // exists on the readback path.
+  const bool gpu_frames_eligible = hdr_white_scale_ <= 0;
+  if ((rotation_ == DXGI_MODE_ROTATION_IDENTITY ||
+       rotation_ == DXGI_MODE_ROTATION_UNSPECIFIED) &&
+      gpu_frames_eligible) {
     if (adapter_desc.VendorId == 0x8086) {
       auto demand = Microsoft::WRL::Make<IntelCaptureDemand>();
       if (demand && SUCCEEDED(d3d_device_->SetPrivateDataInterface(
@@ -349,6 +356,8 @@ bool ScreenCapturerDxgi::CreateDuplicationForMonitor(int monitor_index) {
     if (adapter_desc.VendorId == 0x10DE)
       gpu_frames_ = std::make_unique<DxgiNv12Frames>(d3d_device_.Get());
 #endif
+  } else if (hdr_white_scale_ > 0) {
+    LOG_INFO("DXGI: HDR output, capture stays on the CPU path");
   }
   DXGI_OUTPUT_DESC output_desc{};
   software_cursor_output_ =
