@@ -326,7 +326,8 @@ bool Thumbnail::ReadRecord(const std::filesystem::path& path,
     }
     connection->password =
         password.empty() ? "" : AES_decrypt(password, aes128_key_, aes128_iv_);
-    if (domain && !lan::ValidPassword(connection->password))
+    if (domain && !lan::ValidPassword(connection->password) &&
+        !lan::ValidPermanentPassword(connection->password))
       connection->password.clear();
     if (!domain && !password.empty() && connection->password.empty())
       return false;

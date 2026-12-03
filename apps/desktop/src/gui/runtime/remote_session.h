@@ -166,7 +166,7 @@ struct RemoteSession {
   bool streaming_ = false;
   bool p2p_mode_ = true;
   bool remember_password_ = false;
-  char remote_password_[7] = "";
+  char remote_password_[64] = "";
   ConnectionAuthState connection_auth_;
   // Reused across frames by the decode callback thread when a CPU NV12
   // native frame has to be materialized for a renderer that rejects it.

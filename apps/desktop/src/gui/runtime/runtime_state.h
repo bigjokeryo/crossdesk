@@ -148,11 +148,11 @@ struct PlatformIntegrationState {
 
 struct UserSettingsState {
   char client_id_[10] = "";
-  char client_id_with_password_[17] = "";
-  char password_saved_[7] = "";
-  char self_hosted_id_[17] = "";
-  char self_hosted_user_id_[17] = "";
-  char connection_login_identity_[17] = "";
+  char client_id_with_password_[80] = "";
+  char password_saved_[64] = "";
+  char self_hosted_id_[80] = "";
+  char self_hosted_user_id_[80] = "";
+  char connection_login_identity_[80] = "";
   int language_button_value_ = 0;
   int video_encode_format_button_value_ = 0;
   char signal_server_ip_[256] = "api.crossdesk.cn";

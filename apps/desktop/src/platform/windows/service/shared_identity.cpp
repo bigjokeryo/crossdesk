@@ -119,15 +119,30 @@ credential_cache::CacheV3 ValidateCache(const std::string& bytes) {
   credential_cache::CacheV3 cache{};
   std::memcpy(&cache, bytes.data(), sizeof(cache));
   Require(credential_cache::Valid(cache), "Invalid identity cache checksum");
-  const auto valid = [](const char* identity) {
+  const auto valid = [](const char* identity, size_t capacity) {
     if (!identity[0]) return true;
-    if (identity[16] || identity[9] != '@') return false;
+    if (capacity < 11 || identity[9] != '@') return false;
     for (int i = 0; i < 9; ++i) if (identity[i] < '0' || identity[i] > '9') return false;
-    for (int i = 10; i < 16; ++i) if (!identity[i]) return false;
-    return true;
+    // Password: 6 alnum (temporary) or 8-64 chars with upper+lower+digit
+    // (permanent). Require NUL termination within the widened cache buffer.
+    size_t size = 0;
+    while (10 + size < capacity && identity[10 + size]) ++size;
+    if (10 + size >= capacity || size < 6) return false;
+    bool upper = false, lower = false, digit = false;
+    for (size_t i = 10; i < 10 + size; ++i) {
+      const char c = identity[i];
+      if (c >= 'A' && c <= 'Z') upper = true;
+      else if (c >= 'a' && c <= 'z') lower = true;
+      else if (c >= '0' && c <= '9') digit = true;
+      else return false;
+    }
+    if (size == 6) return true;
+    return size >= 8 && size <= 64 && upper && lower && digit;
   };
-  Require(valid(cache.base.client_id_with_password) && valid(cache.base.self_hosted_id) &&
-      valid(cache.pending_identity) &&
+  Require(valid(cache.base.client_id_with_password,
+                sizeof(cache.base.client_id_with_password)) &&
+      valid(cache.base.self_hosted_id, sizeof(cache.base.self_hosted_id)) &&
+      valid(cache.pending_identity, sizeof(cache.pending_identity)) &&
       (cache.base.client_id_with_password[0] || cache.base.self_hosted_id[0]),
       "Connect once to obtain a device ID before enabling unattended startup");
   return cache;

@@ -142,6 +142,22 @@ inline int ApplyMainWindowStrings(
   strings.set_cancel(Text(localization::cancel[language]));
   strings.set_new_password(Text(localization::new_password[language]));
   strings.set_invalid_password(Text(localization::password_format_invalid[language]));
+  strings.set_permanent_password(Text(localization::permanent_password[language]));
+  strings.set_permanent_password_confirm(Text(localization::permanent_password_confirm[language]));
+  strings.set_permanent_password_hint(Text(localization::permanent_password_hint[language]));
+  strings.set_invalid_permanent_password(Text(localization::invalid_permanent_password[language]));
+  strings.set_permanent_password_mismatch(Text(localization::permanent_password_mismatch[language]));
+  strings.set_password_policy(Text(localization::password_policy[language]));
+  strings.set_password_rotate_frequency(Text(localization::password_rotate_frequency[language]));
+  strings.set_rotate_off(Text(localization::rotate_off[language]));
+  strings.set_rotate_30m(Text(localization::rotate_30m[language]));
+  strings.set_rotate_1h(Text(localization::rotate_1h[language]));
+  strings.set_rotate_6h(Text(localization::rotate_6h[language]));
+  strings.set_rotate_1d(Text(localization::rotate_1d[language]));
+  strings.set_rotate_after_session(Text(localization::rotate_after_session[language]));
+  strings.set_password_policy_saved(Text(localization::password_policy_saved[language]));
+  strings.set_password_mode_temporary(Text(localization::password_mode_temporary[language]));
+  strings.set_password_mode_permanent(Text(localization::password_mode_permanent[language]));
   strings.set_edit_alias(
       Text(localization::input_connection_alias[language]));
   strings.set_delete_connection(
@@ -184,6 +200,8 @@ inline int ApplyMainWindowStrings(
       Text(localization::self_hosted_server_address[language]));
   strings.set_server_port(
       Text(localization::self_hosted_server_port[language]));
+  strings.set_server_auth_code(
+      Text(localization::server_auth_code[language]));
   strings.set_version(Text(localization::version[language]));
   strings.set_signal_connected(Text(localization::signal_connected[language]));
   strings.set_host_online(Text(localization::host_online[language]));

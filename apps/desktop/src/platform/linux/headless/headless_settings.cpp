@@ -41,6 +41,7 @@ std::vector<ConsoleSetting> GetConsoleSettings(const ConfigCenter& config) {
       {"self_hosted", "console_setting_self_hosted", OnOff(config.IsSelfHosted()), "on / off"},
       {"server_host", "console_setting_host", config.GetSignalServerHost(), "example.com"},
       {"server_port", "console_setting_port", std::to_string(config.GetSignalServerPort()), "1..65535"},
+      {"server_auth_code", "console_setting_auth_code", config.GetServerAuthCode(), "authorization code (empty = none)"},
       {"privacy", "console_setting_privacy", OnOff(config.IsEnablePrivacyScreen()), "on / off"},
       {"mute_local_audio", "mute_local_audio", OnOff(config.IsMuteLocalAudio()), "on / off"},
       {"lock_on_disconnect", "lock_on_disconnect", OnOff(config.IsLockOnDisconnect()), "on / off"},
@@ -58,7 +59,8 @@ SettingResult ApplyConsoleSetting(ConfigCenter& config, const std::string& key,
     return result;
   }
   const bool network = key == "codec" || key == "turn" ||
-                       key == "self_hosted" || key == "server_host" || key == "server_port";
+                       key == "self_hosted" || key == "server_host" || key == "server_port" ||
+                       key == "server_auth_code";
   if (network && connection_busy) {
     result.message = "console_settings_busy";
     return result;
@@ -106,6 +108,9 @@ SettingResult ApplyConsoleSetting(ConfigCenter& config, const std::string& key,
     if (parsed.ec != std::errc{} || parsed.ptr != input.data() + input.size() || port < 1 || port > 65535) return result;
     canonical = std::to_string(port);
     save = [&config, port] { return config.SetServerPort(port); };
+  } else if (key == "server_auth_code") {
+    if (input.size() > 256 || input.find('\0') != std::string::npos) return result;
+    save = [&config, input] { return config.SetServerAuthCode(input); };
   } else if (key == "file_path") {
     std::string path = input == "default" ? "" : input;
     if (path.compare(0, 2, "~/") == 0 && std::getenv("HOME")) path.replace(0, 1, std::getenv("HOME"));

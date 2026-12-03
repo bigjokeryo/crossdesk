@@ -51,6 +51,7 @@ std::vector<Interface> LocalIpInterfaces(bool physical_only = false);
 std::vector<Interface> LocalMulticastInterfaces();
 std::string RandomHex(size_t bytes);
 bool ValidPassword(const std::string& password);
+bool ValidPermanentPassword(const std::string& password);
 bool VerifyLanCertificate(X509* cert);
 
 // Files are separate from cloud settings and thumbnail credentials. A corrupt
@@ -61,12 +62,25 @@ class Identity {
   void Load();
   static std::pair<std::string, nlohmann::json> GeneratePassword();
   void SetPassword(const std::string& password, const nlohmann::json& verifier);
+  // Permanent password: independent from the 6-character temporary password,
+  // requires >=8 characters with upper/lower case letters and a digit.
+  void SetPermanentPassword(const std::string& password);
+  bool HasPermanentPassword() const {
+    return state_.contains("permanent_verifier") &&
+           !state_["permanent_verifier"].is_null();
+  }
+  const nlohmann::json& permanent_verifier() const {
+    return state_.at("permanent_verifier");
+  }
   std::string ReadPassword() const;
   static nlohmann::json RegisterPassword(const std::string& password);
   static bool CurrentVerifier(const nlohmann::json& verifier);
   static bool VerifyPassword(const nlohmann::json& verifier,
                              const std::string& password);
+  static bool VerifyPermanentPassword(const nlohmann::json& verifier,
+                                      const std::string& password);
   void SaveSettings(const std::string& address, unsigned port);
+  void SaveSettingsForPolicy(const nlohmann::json& settings);
   // An unconfigured address uses the default port; offline addresses keep
   // their saved port. Selection only controls the address shown in the UI.
   unsigned PortFor(const std::string& address) const;

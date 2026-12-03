@@ -1428,6 +1428,34 @@
       "tr": "Tam ekran",
       "he": "מסך מלא"
     },
+    "服务器授权码（可选）": {
+      "zh-Hans": "服务器授权码（可选）",
+      "en": "Authorization code (optional)",
+      "ru": "Код авторизации (необязательно)",
+      "zh-Hant": "伺服器授權碼（選填）",
+      "ja": "認証コード（任意）",
+      "ko": "인증 코드 (선택)",
+      "de": "Autorisierungscode (optional)",
+      "fr": "Code d'autorisation (facultatif)",
+      "es": "Código de autorización (opcional)",
+      "pt-BR": "Código de autorização (opcional)",
+      "tr": "Yetkilendirme kodu (isteğe bağlı)",
+      "he": "קוד הרשאה (אופציונלי)"
+    },
+    "服务器授权码": {
+      "zh-Hans": "服务器授权码",
+      "en": "Authorization code",
+      "ru": "Код авторизации",
+      "zh-Hant": "伺服器授權碼",
+      "ja": "認証コード",
+      "ko": "인증 코드",
+      "de": "Autorisierungscode",
+      "fr": "Code d'autorisation",
+      "es": "Código de autorización",
+      "pt-BR": "Código de autorização",
+      "tr": "Yetkilendirme kodu",
+      "he": "קוד הרשאה"
+    },
     "全选": {
       "zh-Hans": "全选",
       "en": "Select all",
@@ -3247,6 +3275,145 @@
       "pt-BR": "Use exatamente 6 letras (A–Z, a–z) ou dígitos (0–9).",
       "tr": "Parola tam 6 karakter olmalı ve yalnızca A–Z, a–z veya 0–9 içermelidir.",
       "he": "הסיסמה צריכה לכלול בדיוק 6 אותיות (A–Z, a–z) או ספרות (0–9)."
+    },
+    "永久密码（8-64 位，含大小写字母和数字）": {
+      "zh-Hans": "永久密码（8-64 位，含大小写字母和数字）",
+      "en": "Permanent password (8-64 chars, upper+lower case letters and a digit)",
+      "ru": "Постоянный пароль (8-64 символа, заглавные и строчные буквы и цифра)",
+      "zh-Hant": "永久密碼（8-64 位，含大小寫字母和數字）",
+      "ja": "永久パスワード（8〜64文字、大文字・小文字・数字を含む）",
+      "ko": "영구 비밀번호 (8-64자, 대소문자 및 숫자 포함)",
+      "de": "Dauerhaftes Passwort (8-64 Zeichen, Groß-/Kleinbuchstaben und Ziffer)",
+      "fr": "Mot de passe permanent (8-64 caractères, majuscules, minuscules et chiffre)",
+      "es": "Contraseña permanente (8-64 caracteres, mayúsculas, minúsculas y dígito)",
+      "pt-BR": "Senha permanente (8-64 caracteres, maiúsculas, minúsculas e dígito)",
+      "tr": "Kalıcı parola (8-64 karakter, büyük/küçük harf ve rakam)",
+      "he": "סיסמה קבועה (8-64 תווים, אותיות גדולות וקטנות וספרה)"
+    },
+    "确认永久密码": {
+      "zh-Hans": "确认永久密码", "en": "Confirm permanent password",
+      "ru": "Подтвердите постоянный пароль", "zh-Hant": "確認永久密碼",
+      "ja": "永久パスワードを確認", "ko": "영구 비밀번호 확인",
+      "de": "Dauerhaftes Passwort bestätigen", "fr": "Confirmer le mot de passe permanent",
+      "es": "Confirmar contraseña permanente", "pt-BR": "Confirmar senha permanente",
+      "tr": "Kalıcı parolayı onayla", "he": "אשר סיסמה קבועה"
+    },
+    "永久密码不随临时密码自动变更，请妥善保管。": {
+      "zh-Hans": "永久密码不随临时密码自动变更，请妥善保管。",
+      "en": "The permanent password does not change with the temporary one; keep it safe.",
+      "ru": "Постоянный пароль не меняется вместе с временным; храните его в безопасности.",
+      "zh-Hant": "永久密碼不隨臨時密碼自動變更，請妥善保管。",
+      "ja": "永久パスワードは一時パスワードと一緒に変更されません。安全に保管してください。",
+      "ko": "영구 비밀번호는 임시 비밀번호와 함께 변경되지 않으니 안전하게 보관하세요.",
+      "de": "Das dauerhafte Passwort ändert sich nicht mit dem temporären; bitte sicher aufbewahren.",
+      "fr": "Le mot de passe permanent ne change pas avec le temporaire ; conservez-le en sécurité.",
+      "es": "La contraseña permanente no cambia con la temporal; guárdela de forma segura.",
+      "pt-BR": "A senha permanente não muda com a temporária; mantenha-a segura.",
+      "tr": "Kalıcı parola geçici parola ile birlikte değişmez; güvenle saklayın.",
+      "he": "הסיסמה הקבועה אינה משתנה עם הזמנית; שמור אותה במקום בטוח."
+    },
+    "永久密码须 8-64 位，包含大写字母、小写字母和数字": {
+      "zh-Hans": "永久密码须 8-64 位，包含大写字母、小写字母和数字",
+      "en": "Permanent password must be 8-64 chars with upper case, lower case and a digit",
+      "ru": "Постоянный пароль: 8-64 символа, заглавная и строчная буквы и цифра",
+      "zh-Hant": "永久密碼須 8-64 位，包含大寫字母、小寫字母和數字",
+      "ja": "永久パスワードは8〜64文字で、大文字・小文字・数字を含む必要があります",
+      "ko": "영구 비밀번호는 8-64자이며 대문자, 소문자, 숫자를 포함해야 합니다",
+      "de": "Dauerhaftes Passwort: 8-64 Zeichen mit Groß-, Kleinbuchstaben und Ziffer",
+      "fr": "Le mot de passe permanent doit comporter 8 à 64 caractères avec majuscule, minuscule et chiffre",
+      "es": "La contraseña permanente debe tener 8-64 caracteres con mayúscula, minúscula y dígito",
+      "pt-BR": "A senha permanente deve ter 8-64 caracteres com maiúscula, minúscula e dígito",
+      "tr": "Kalıcı parola 8-64 karakter olmalı ve büyük harf, küçük harf ve rakam içermelidir",
+      "he": "הסיסמה הקבועה חייבת להכיל 8-64 תווים, אות גדולה, אות קטנה וספרה"
+    },
+    "两次输入的永久密码不一致": {
+      "zh-Hans": "两次输入的永久密码不一致", "en": "Permanent passwords do not match",
+      "ru": "Постоянные пароли не совпадают", "zh-Hant": "兩次輸入的永久密碼不一致",
+      "ja": "永久パスワードが一致しません", "ko": "영구 비밀번호가 일치하지 않습니다",
+      "de": "Dauerhafte Passwörter stimmen nicht überein", "fr": "Les mots de passe permanents ne correspondent pas",
+      "es": "Las contraseñas permanentes no coinciden", "pt-BR": "As senhas permanentes não coincidem",
+      "tr": "Kalıcı parolalar eşleşmiyor", "he": "הסיסמאות הקבועות אינן תואמות"
+    },
+    "临时密码策略": {
+      "zh-Hans": "临时密码策略", "en": "Temporary password policy",
+      "ru": "Политика временного пароля", "zh-Hant": "臨時密碼策略",
+      "ja": "一時パスワードのポリシー", "ko": "임시 비밀번호 정책",
+      "de": "Richtlinie für temporäres Passwort", "fr": "Stratégie du mot de passe temporaire",
+      "es": "Política de contraseña temporal", "pt-BR": "Política de senha temporária",
+      "tr": "Geçici parola politikası", "he": "מדיניות סיסמה זמנית"
+    },
+    "自动变更频率": {
+      "zh-Hans": "自动变更频率", "en": "Auto-change frequency",
+      "ru": "Частота автоматической смены", "zh-Hant": "自動變更頻率",
+      "ja": "自動変更の頻度", "ko": "자동 변경 빈도",
+      "de": "Automatische Änderungshäufigkeit", "fr": "Fréquence de changement automatique",
+      "es": "Frecuencia de cambio automático", "pt-BR": "Frequência de alteração automática",
+      "tr": "Otomatik değiştirme sıklığı", "he": "תדירות שינוי אוטומטי"
+    },
+    "不自动变更": {
+      "zh-Hans": "不自动变更", "en": "Never", "ru": "Не менять автоматически",
+      "zh-Hant": "不自動變更", "ja": "自動変更しない", "ko": "자동 변경 안 함",
+      "de": "Nie", "fr": "Jamais", "es": "Nunca", "pt-BR": "Nunca",
+      "tr": "Asla", "he": "לעולם לא"
+    },
+    "每 30 分钟": {
+      "zh-Hans": "每 30 分钟", "en": "Every 30 minutes", "ru": "Каждые 30 минут",
+      "zh-Hant": "每 30 分鐘", "ja": "30分ごと", "ko": "30분마다",
+      "de": "Alle 30 Minuten", "fr": "Toutes les 30 minutes",
+      "es": "Cada 30 minutos", "pt-BR": "A cada 30 minutos",
+      "tr": "Her 30 dakikada", "he": "כל 30 דקות"
+    },
+    "每 1 小时": {
+      "zh-Hans": "每 1 小时", "en": "Every hour", "ru": "Каждый час",
+      "zh-Hant": "每 1 小時", "ja": "1時間ごと", "ko": "1시간마다",
+      "de": "Jede Stunde", "fr": "Toutes les heures",
+      "es": "Cada hora", "pt-BR": "A cada hora",
+      "tr": "Her saat", "he": "כל שעה"
+    },
+    "每 6 小时": {
+      "zh-Hans": "每 6 小时", "en": "Every 6 hours", "ru": "Каждые 6 часов",
+      "zh-Hant": "每 6 小時", "ja": "6時間ごと", "ko": "6시간마다",
+      "de": "Alle 6 Stunden", "fr": "Toutes les 6 heures",
+      "es": "Cada 6 horas", "pt-BR": "A cada 6 horas",
+      "tr": "Her 6 saatte", "he": "כל 6 שעות"
+    },
+    "每 1 天": {
+      "zh-Hans": "每 1 天", "en": "Every day", "ru": "Каждые сутки",
+      "zh-Hant": "每 1 天", "ja": "1日ごと", "ko": "매일",
+      "de": "Täglich", "fr": "Chaque jour", "es": "Cada día", "pt-BR": "Cada dia",
+      "tr": "Her gün", "he": "כל יום"
+    },
+    "远控结束后更新临时密码": {
+      "zh-Hans": "远控结束后更新临时密码", "en": "Rotate temporary password after each session",
+      "ru": "Сменять временный пароль после каждого сеанса", "zh-Hant": "遠控結束後更新臨時密碼",
+      "ja": "リモート接続終了後に一時パスワードを変更", "ko": "원격 종료 후 임시 비밀번호 변경",
+      "de": "Temporäres Passwort nach jeder Sitzung ändern", "fr": "Renouveler le mot de passe temporaire après chaque session",
+      "es": "Rotar contraseña temporal tras cada sesión", "pt-BR": "Alterar senha temporária após cada sessão",
+      "tr": "Her oturumdan sonra geçici parolayı değiştir", "he": "לשנות סיסמה זמנית אחרי כל התחברות"
+    },
+    "密码与策略已保存": {
+      "zh-Hans": "密码与策略已保存", "en": "Password and policy saved",
+      "ru": "Пароль и политика сохранены", "zh-Hant": "密碼與策略已儲存",
+      "ja": "パスワードとポリシーが保存されました", "ko": "비밀번호와 정책이 저장되었습니다",
+      "de": "Passwort und Richtlinie gespeichert", "fr": "Mot de passe et stratégie enregistrés",
+      "es": "Contraseña y política guardadas", "pt-BR": "Senha e política salvas",
+      "tr": "Parola ve politika kaydedildi", "he": "הסיסמה והמדיניות נשמרו"
+    },
+    "临时密码（6 位，可自动变更）": {
+      "zh-Hans": "临时密码（6 位，可自动变更）", "en": "Temporary password (6 chars, auto-rotating)",
+      "ru": "Временный пароль (6 символов, автосмена)", "zh-Hant": "臨時密碼（6 位，可自動變更）",
+      "ja": "一時パスワード（6文字、自動変更可）", "ko": "임시 비밀번호 (6자, 자동 변경 가능)",
+      "de": "Temporäres Passwort (6 Zeichen, automatisch änderbar)", "fr": "Mot de passe temporaire (6 caractères, renouvelable)",
+      "es": "Contraseña temporal (6 caracteres, rotatable)", "pt-BR": "Senha temporária (6 caracteres, rotacionável)",
+      "tr": "Geçici parola (6 karakter, otomatik değişebilir)", "he": "סיסמה זמנית (6 תווים, ניתנת לשינוי אוטומטי)"
+    },
+    "永久密码（复杂密码）": {
+      "zh-Hans": "永久密码（复杂密码）", "en": "Permanent password (complex)",
+      "ru": "Постоянный пароль (Complex)", "zh-Hant": "永久密碼（複雜密碼）",
+      "ja": "永久パスワード（複雑）", "ko": "영구 비밀번호 (복잡)",
+      "de": "Dauerhaftes Passwort (komplex)", "fr": "Mot de passe permanent (complexe)",
+      "es": "Contraseña permanente (compleja)", "pt-BR": "Senha permanente (complexa)",
+      "tr": "Kalıcı parola (karmaşık)", "he": "סיסמה קבועה (מורכבת)"
     },
     "密码必须是6位英文字母或数字，未提交修改。": {
       "zh-Hans": "密码必须是6位英文字母或数字，未提交修改。",
@@ -15477,6 +15644,7 @@
     "console_setting_self_hosted": "自托管",
     "console_setting_host": "服务器地址",
     "console_setting_port": "信令端口",
+    "console_setting_auth_code": "服务器授权码",
     "console_setting_privacy": "连接时自动开启隐私屏",
     "console_setting_files": "文件保存目录",
     "console_setting_autostart": "登录桌面时自启",
@@ -15495,6 +15663,22 @@
     "password": "密码",
     "refresh_password": "刷新随机密码",
     "password_format_invalid": "密码必须为 6 位英文字母或数字。",
+    "permanent_password": "永久密码（8-64 位，含大小写字母和数字）",
+    "permanent_password_confirm": "确认永久密码",
+    "permanent_password_hint": "永久密码不随临时密码自动变更，请妥善保管。",
+    "invalid_permanent_password": "永久密码须 8-64 位，包含大写字母、小写字母和数字",
+    "permanent_password_mismatch": "两次输入的永久密码不一致",
+    "password_policy": "临时密码策略",
+    "password_rotate_frequency": "自动变更频率",
+    "rotate_off": "不自动变更",
+    "rotate_30m": "每 30 分钟",
+    "rotate_1h": "每 1 小时",
+    "rotate_6h": "每 6 小时",
+    "rotate_1d": "每 1 天",
+    "rotate_after_session": "远控结束后更新临时密码",
+    "password_policy_saved": "密码与策略已保存",
+    "password_mode_temporary": "临时密码（6 位，可自动变更）",
+    "password_mode_permanent": "永久密码（复杂密码）",
     "remote_desktop": "远程桌面",
     "device_name": "设备名称",
     "remote_id": "对端 ID",
@@ -15569,6 +15753,7 @@
     "self_hosted_address_invalid": "请输入有效的主机名、IP 或 HTTPS/WSS 信令地址，可包含路径。",
     "self_hosted_port_invalid": "请输入 1–65535 范围内的信令端口。",
     "self_hosted_save_failed": "配置保存失败，请检查配置目录是否可写后重试。",
+    "server_auth_code": "服务器授权码（可选）",
     "ok": "确认",
     "cancel": "取消",
     "new_password": "请输入六位密码:",

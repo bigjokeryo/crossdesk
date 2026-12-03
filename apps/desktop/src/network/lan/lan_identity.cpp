@@ -130,9 +130,13 @@ std::string DecryptPassword(const nlohmann::json& record,
   Require(record.at("version") == 1 && record.at("algorithm") == "aes-256-gcm",
           "Invalid saved LAN password");
   const auto nonce = Unhex(record.at("nonce"), 12);
-  const auto data = Unhex(record.at("data"), 6);
+  const auto data_hex = record.at("data").get<std::string>();
+  Require(!data_hex.empty() && data_hex.size() % 2 == 0 &&
+              data_hex.size() <= 128,
+          "Invalid saved LAN password");
+  const auto data = Unhex(data_hex, data_hex.size() / 2);
   auto tag = Unhex(record.at("tag"), 16);
-  Secret plain{std::string(32, '\0')};
+  Secret plain{std::string(data.size(), '\0')};
   std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> cipher(
       EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
   int size = 0, tail = 0;
@@ -156,10 +160,11 @@ std::string DecryptPassword(const nlohmann::json& record,
                   cipher.get(),
                   reinterpret_cast<unsigned char*>(plain.value.data()) + size,
                   &tail) == 1 &&
-              size + tail == 6,
+              size + tail == static_cast<int>(data.size()),
           "Cannot read saved LAN password");
-  auto password = plain.value.substr(0, 6);
-  Require(ValidPassword(password), "Invalid saved LAN password");
+  auto password = plain.value.substr(0, static_cast<size_t>(size + tail));
+  Require(ValidPassword(password) || ValidPermanentPassword(password),
+          "Invalid saved LAN password");
   return password;
 }
 void CreateCertificate(const std::filesystem::path& key_path,
@@ -453,6 +458,17 @@ bool ValidPassword(const std::string& password) {
              "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy"
              "z") == std::string::npos;
 }
+bool ValidPermanentPassword(const std::string& password) {
+  if (password.size() < 8 || password.size() > 64) return false;
+  bool upper = false, lower = false, digit = false;
+  for (const char c : password) {
+    if (c >= 'A' && c <= 'Z') upper = true;
+    else if (c >= 'a' && c <= 'z') lower = true;
+    else if (c >= '0' && c <= '9') digit = true;
+    else return false;  // Only ASCII letters and digits are allowed.
+  }
+  return upper && lower && digit;
+}
 bool VerifyLanCertificate(X509* cert) {
   if (!cert || !X509_get0_pubkey(cert)) return false;
   return X509_cmp_current_time(X509_get0_notBefore(cert)) < 0 &&
@@ -553,6 +569,11 @@ void Identity::Load() {
       Require(CurrentVerifier(v), "Invalid LAN password verifier");
     }
   }
+  if (state_.contains("permanent_verifier") &&
+      !state_["permanent_verifier"].is_null()) {
+    const auto& v = state_["permanent_verifier"];
+    Require(CurrentVerifier(v), "Invalid permanent LAN password verifier");
+  }
   // Lifetime lockouts are obsolete; retain only expiring in-memory cooldowns.
   state_.erase("password_attempts");
 }
@@ -598,6 +619,18 @@ std::string Identity::ReadPassword() const {
       state_.at("password"), key.value,
       "crossdesk.lan.password.v1:" + id_ + ":" + verifier().dump());
 }
+void Identity::SetPermanentPassword(const std::string& password) {
+  Require(ValidPermanentPassword(password),
+          "Permanent password must be 8-64 ASCII characters with upper and "
+          "lower case letters and a digit");
+  const auto record = DevicePassword::Hash(password);
+  Require(record.has_value(), "Cannot derive permanent LAN password verifier");
+  auto next = state_;
+  next["permanent_verifier"] = {
+      {"version", 3}, {"salt", record->salt}, {"hash", record->hash}};
+  Save(next);
+  state_ = std::move(next);
+}
 nlohmann::json Identity::RegisterPassword(const std::string& password) {
   Require(ValidPassword(password),
           "LAN password must contain exactly 6 ASCII letters or digits");
@@ -617,7 +650,20 @@ bool Identity::VerifyPassword(const nlohmann::json& verifier,
   return DevicePassword::Verify(
       DevicePasswordRecord{verifier["salt"], verifier["hash"]}, password);
 }
+bool Identity::VerifyPermanentPassword(const nlohmann::json& verifier,
+                                       const std::string& password) {
+  if (!ValidPermanentPassword(password) || !CurrentVerifier(verifier)) return false;
+  return DevicePassword::Verify(
+      DevicePasswordRecord{verifier["salt"], verifier["hash"]}, password);
+}
 
+void Identity::SaveSettingsForPolicy(const nlohmann::json& settings) {
+  Require(settings.is_object(), "Invalid LAN settings");
+  auto next = state_;
+  next["settings"] = settings;
+  Save(next);
+  state_ = std::move(next);
+}
 void Identity::SaveSettings(const std::string& address, unsigned port) {
   Require((IsIpAddress(address) || address == kAllInterfaces) && port > 0 &&
               port <= 65535,

@@ -24,6 +24,11 @@ class DeviceLogin {
   bool Pending() const { return phase_ != Phase::Idle; }
   bool UsedPassword() const { return used_password_; }
 
+  // Optional authorization code sent to custom/self-hosted signaling servers.
+  // Empty means public server: the field is omitted entirely from login JSON.
+  void SetServerAuthCode(std::string code) { server_auth_code_ = std::move(code); }
+  const std::string& server_auth_code() const { return server_auth_code_; }
+
   bool IdentityRejected() const { return recovery_ == Recovery::Rejected; }
   bool RequestRegistration() {
     auto expected = Recovery::Rejected;
@@ -40,6 +45,7 @@ class DeviceLogin {
   enum class Phase { Idle, AwaitingChallenge, AwaitingResult };
   nlohmann::json request_;
   std::string password_;
+  std::string server_auth_code_;
   Phase phase_ = Phase::Idle;
   bool used_password_ = false;
 };

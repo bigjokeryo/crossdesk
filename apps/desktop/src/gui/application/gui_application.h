@@ -78,6 +78,9 @@ private:
   void PollDiagnosticExport();
   void ShareLocalCursorState();
   bool RequestPasswordChange(const std::string &password);
+  // Dual-password support: temporary (6 alnum) and permanent (complex).
+  bool SetPermanentPassword(const std::string& password);
+  bool SetPasswordPolicy(int rotate_minutes, bool rotate_after_session);
   void HandlePasswordChangeResult();
   void HandleCredentialRecovery();
   void SyncMainWindow();

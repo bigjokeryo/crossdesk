@@ -109,6 +109,12 @@ SessionManager::SessionManager(std::filesystem::path path, Hooks hooks)
       hooks_.error("LAN password is not ready");
     }
   }
+  const auto& policy = identity_.settings().value("password_policy", nlohmann::json::object());
+  rotate_minutes_ = policy.value("rotate_minutes", 0);
+  rotate_after_session_ = policy.value("rotate_after_session", false);
+  if (rotate_minutes_ > 0)
+    next_rotation_ = std::chrono::steady_clock::now() +
+                     std::chrono::minutes(rotate_minutes_);
 }
 SessionManager::SessionManager(MiniRtcPeerPtr* controller_peer, Hooks hooks)
     : controller_peer_(controller_peer), identity_(std::filesystem::path{}), hooks_(std::move(hooks)) {
@@ -255,6 +261,27 @@ void SessionManager::SetPassword(std::string password) {
           throw;
         }
       });
+}
+void SessionManager::SetPermanentPassword(const std::string& password) {
+  identity_.SetPermanentPassword(password);
+}
+void SessionManager::SessionEnded() {
+  if (rotate_after_session_ && !reset_job_.valid()) ResetPassword();
+}
+void SessionManager::SetPasswordPolicy(int rotate_minutes,
+                                       bool rotate_after_session) {
+  if (rotate_minutes < 0 || rotate_minutes > 60 * 24 * 30)
+    throw std::invalid_argument("Invalid password rotation interval");
+  rotate_minutes_ = rotate_minutes;
+  rotate_after_session_ = rotate_after_session;
+  auto settings = identity_.settings();
+  settings["password_policy"] = {{"rotate_minutes", rotate_minutes},
+                                 {"rotate_after_session", rotate_after_session}};
+  identity_.SaveSettingsForPolicy(settings);
+  next_rotation_ = rotate_minutes > 0
+                       ? std::chrono::steady_clock::now() +
+                             std::chrono::minutes(rotate_minutes)
+                       : std::chrono::steady_clock::time_point{};
 }
 void SessionManager::SetListenerError(const std::string& address, unsigned port,
                                       const std::string& error) {
@@ -497,7 +524,7 @@ void SessionManager::Message(const SessionPtr& s, const std::string& text) {
     Capable(j, s->channel->remote_address.find(':') != std::string::npos);
     s->auth_request = j.at("request_id");
     auto& submitted = j["password"].get_ref<std::string&>();
-    if (!ValidPassword(submitted)) {
+    if (!ValidPassword(submitted) && !ValidPermanentPassword(submitted)) {
       Wipe(submitted);
       Fail(s, "InvalidCredentials");
       return;
@@ -520,11 +547,15 @@ void SessionManager::Message(const SessionPtr& s, const std::string& text) {
          std::async(std::launch::async,
                     [this, password = std::exchange(submitted, {}),
                      record = identity_.verifier(),
+                     permanent = identity_.HasPermanentPassword()
+                                     ? identity_.permanent_verifier()
+                                     : nlohmann::json{},
                      source = s->channel->remote_address,
                      target = identity_.id()]() mutable {
                       try {
                         auto result = auth_limiter_.Verify(source, target, [&] {
-                          return Identity::VerifyPassword(record, password);
+                          if (Identity::VerifyPassword(record, password)) return true;
+                           return !permanent.is_null() && Identity::VerifyPermanentPassword(permanent, password);
                         });
                         Wipe(password);
                         return result;
@@ -637,6 +668,13 @@ std::string SessionManager::PendingWork() const {
          ", network_drained=" + std::to_string(network_drained_);
 }
 void SessionManager::Tick() {
+  if (rotate_minutes_ > 0 && !reset_job_.valid() &&
+      std::chrono::steady_clock::now() >= next_rotation_ &&
+      !HasIncomingSession()) {
+    next_rotation_ = std::chrono::steady_clock::now() +
+                     std::chrono::minutes(rotate_minutes_);
+    ResetPassword();
+  }
   if (Ready(reset_job_)) {
     try {
       auto [password, verifier] = reset_job_.get();

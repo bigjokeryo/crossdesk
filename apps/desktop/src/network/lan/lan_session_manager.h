@@ -90,6 +90,15 @@ class SessionManager {
   bool password_pending() const { return reset_job_.valid(); }
   void ResetPassword();
   void SetPassword(std::string password);
+  // Permanent password (complex): independent of the temporary password.
+  void SetPermanentPassword(const std::string& password);
+  bool HasPermanentPassword() const { return identity_.HasPermanentPassword(); }
+  // Called when a remote control session ends, for rotate-after-session.
+  void SessionEnded();
+  // Temporary password rotation policy; minutes=0 disables timed rotation.
+  void SetPasswordPolicy(int rotate_minutes, bool rotate_after_session);
+  int rotate_minutes() const { return rotate_minutes_; }
+  bool rotate_after_session() const { return rotate_after_session_; }
   bool listening() const { return !listeners_.empty(); }
   struct ListenerIssue {
     std::string address;
@@ -155,6 +164,9 @@ class SessionManager {
   std::chrono::steady_clock::time_point interface_check_{};
   std::future<std::pair<std::string, nlohmann::json>> reset_job_;
   std::string new_password_, access_password_;
+  int rotate_minutes_ = 0;
+  bool rotate_after_session_ = false;
+  std::chrono::steady_clock::time_point next_rotation_{};
 };
 }  // namespace crossdesk::lan
 

@@ -144,6 +144,22 @@ export global UiStrings {
     in-out property <string> save: "Save";
     in-out property <string> new-password: "New password (6 characters)";
     in-out property <string> invalid-password: "Use exactly 6 letters (A–Z, a–z) or digits (0–9).";
+    in-out property <string> permanent-password: "Permanent password (8-64 chars, upper+lower case and a digit)";
+    in-out property <string> permanent-password-confirm: "Confirm permanent password";
+    in-out property <string> permanent-password-hint: "The permanent password does not change with the temporary one.";
+    in-out property <string> invalid-permanent-password: "Permanent password must be 8-64 chars with upper, lower case and a digit";
+    in-out property <string> permanent-password-mismatch: "Permanent passwords do not match";
+    in-out property <string> password-policy: "Temporary password policy";
+    in-out property <string> password-rotate-frequency: "Auto-change frequency";
+    in-out property <string> rotate-off: "Never";
+    in-out property <string> rotate-30m: "Every 30 minutes";
+    in-out property <string> rotate-1h: "Every hour";
+    in-out property <string> rotate-6h: "Every 6 hours";
+    in-out property <string> rotate-1d: "Every day";
+    in-out property <string> rotate-after-session: "Rotate temporary password after each session";
+    in-out property <string> password-policy-saved: "Password and policy saved";
+    in-out property <string> password-mode-temporary: "Temporary password (6 chars, auto-rotating)";
+    in-out property <string> password-mode-permanent: "Permanent password (complex)";
     in-out property <string> edit-alias: "Connection alias";
     in-out property <string> delete-connection: "Delete connection";
     in-out property <string> confirm-delete: "Delete this recent connection?";
@@ -172,6 +188,7 @@ export global UiStrings {
     in-out property <string> default-desktop: "Desktop";
     in-out property <string> server-host: "Server host";
     in-out property <string> server-port: "Signal port";
+    in-out property <string> server-auth-code: "Authorization code (optional)";
     in-out property <string> version: "Version";
     in-out property <string> copyright: "© 2026 by JUNKUN DI. All rights reserved.";
     in-out property <string> license: "Licensed under GNU GPL v3.";
@@ -760,7 +777,10 @@ export component MainWindow inherits Window {
     in-out property <string> lan-prompt-endpoint;
     function submit-connection-password() {
         if root.lan-open {
-            if root.lan-connecting || root.lan-retry-after > 0 || root.lan-access-password.character-count != 6 { return; }
+            if root.lan-connecting || root.lan-retry-after > 0 ||
+                (root.lan-access-password.character-count != 6 &&
+                 !(root.lan-access-password.character-count >= 8 &&
+                   root.lan-access-password.character-count <= 64)) { return; }
             root.lan-connect(root.lan-remote-address, root.lan-remote-port, root.lan-access-password, root.lan-remember-password);
             root.lan-access-password = "";
         } else { root.connection-submit-password(root.connection-password, root.connection-remember-password); }
@@ -967,6 +987,7 @@ export component MainWindow inherits Window {
     in property <bool> receive-folder-pending: false;
     in-out property <string> server-host: "";
     in-out property <string> server-port: "";
+    in-out property <string> server-auth-code: "";
     in-out property <string> self-host-settings-error: "";
     in property <bool> settings-session-active: false;
 
@@ -975,6 +996,8 @@ export component MainWindow inherits Window {
     callback toggle-password-visibility;
     callback refresh-password;
     callback reset-password(string) -> bool;
+    callback set-permanent-password(string) -> bool;
+    callback set-password-policy(int, bool) -> bool;
     callback format-remote-id(string) -> string;
     callback connect-requested(string);
     callback recent-connect(string);
@@ -1092,10 +1115,21 @@ export component MainWindow inherits Window {
     in-out property <bool> reset-password-open: false;
     changed reset-password-open => {
         root.new-password-input = "";
+        root.permanent-password-input = "";
+        root.permanent-password-confirm-input = "";
+        root.password-mode-permanent = false;
+        root.permanent-password-mismatch-error = false;
         root.reset-password-invalid = false;
     }
     in-out property <bool> reset-password-invalid: false;
     in-out property <string> new-password-input: "";
+    // Password dialog: mode=false temporary, mode=true permanent; policy knobs.
+    in-out property <bool> password-mode-permanent: false;
+    in-out property <bool> permanent-password-mismatch-error: false;
+    in-out property <string> permanent-password-input: "";
+    in-out property <string> permanent-password-confirm-input: "";
+    in-out property <int> password-rotate-index: 0;  // 0=off,1=30m,2=1h,3=6h,4=1d
+    in-out property <bool> password-rotate-after-session: false;
     in-out property <bool> alias-open: false;
     private property <string> alias-remote-id: "";
     in-out property <string> alias-input: "";
@@ -2779,20 +2813,76 @@ export component MainWindow inherits Window {
             height: reset-content.preferred-height;
             reset-content := VerticalLayout {
                 padding: 24px;
-                spacing: 16px;
+                spacing: 12px;
                 Text {
-                    text: UiStrings.new-password; color: WorkbenchStyle.text;
+                    text: UiStrings.password; color: WorkbenchStyle.text;
                     font-size: 13px; font-weight: 500; wrap: word-wrap;
                     min-height: 22px; vertical-alignment: center;
                 }
-                PasswordInput {
+                // Mode selector: temporary (rotatable) vs permanent (complex).
+                CompactComboBox {
+                    model: [UiStrings.password-mode-temporary, UiStrings.password-mode-permanent];
+                    current-index: root.password-mode-permanent ? 1 : 0;
+                    selected(index) => { root.password-mode-permanent = index == 1; }
+                    width: parent.width - 48px; height: 32px;
+                }
+                if !root.password-mode-permanent: Text {
+                    text: UiStrings.new-password; color: WorkbenchStyle.text;
+                    font-size: 12px; wrap: word-wrap;
+                }
+                if !root.password-mode-permanent: PasswordInput {
                     width: parent.width - 48px; height: 38px; text-size: 16px;
                     text <=> root.new-password-input;
                     max-length: 6;
                     error: root.reset-password-invalid;
                 }
+                if root.password-mode-permanent: Text {
+                    text: UiStrings.permanent-password; color: WorkbenchStyle.text;
+                    font-size: 12px; wrap: word-wrap;
+                }
+                if root.password-mode-permanent: PasswordInput {
+                    width: parent.width - 48px; height: 38px; text-size: 14px;
+                    text <=> root.permanent-password-input;
+                    max-length: 64;
+                    error: root.reset-password-invalid;
+                }
+                if root.password-mode-permanent: Text {
+                    text: UiStrings.permanent-password-confirm; color: WorkbenchStyle.text;
+                    font-size: 12px; wrap: word-wrap;
+                }
+                if root.password-mode-permanent: PasswordInput {
+                    width: parent.width - 48px; height: 38px; text-size: 14px;
+                    text <=> root.permanent-password-confirm-input;
+                    max-length: 64;
+                    error: root.reset-password-invalid;
+                }
+                if root.password-mode-permanent: Text {
+                    text: UiStrings.permanent-password-hint; color: #667085;
+                    font-size: 11px; wrap: word-wrap;
+                }
+                if root.lan-mode && !root.password-mode-permanent: Text {
+                    text: UiStrings.password-policy; color: WorkbenchStyle.text;
+                    font-size: 12px; font-weight: 500; wrap: word-wrap;
+                }
+                if root.lan-mode && !root.password-mode-permanent: HorizontalLayout {
+                    spacing: 8px; height: 32px;
+                    Text { text: UiStrings.password-rotate-frequency; color: WorkbenchStyle.text; font-size: 12px; vertical-alignment: center; }
+                    rotate-combo := CompactComboBox {
+                        model: [UiStrings.rotate-off, UiStrings.rotate-30m, UiStrings.rotate-1h, UiStrings.rotate-6h, UiStrings.rotate-1d];
+                        current-index <=> root.password-rotate-index;
+                        width: 120px; height: 32px;
+                    }
+                }
+                if root.lan-mode && !root.password-mode-permanent: HorizontalLayout {
+                    spacing: 8px; height: 24px;
+                    ImGuiCheckBox { checked <=> root.password-rotate-after-session; }
+                    Text { text: UiStrings.rotate-after-session; color: WorkbenchStyle.text; font-size: 12px; vertical-alignment: center; wrap: word-wrap; }
+                }
                 if root.reset-password-invalid: Text {
-                    text: UiStrings.invalid-password; color: #b42318; font-size: 12px; wrap: word-wrap;
+                    text: root.password-mode-permanent
+                        ? (root.permanent-password-mismatch-error ? UiStrings.permanent-password-mismatch : UiStrings.invalid-permanent-password)
+                        : UiStrings.invalid-password;
+                    color: #b42318; font-size: 12px; wrap: word-wrap;
                 }
                 HorizontalLayout {
                     spacing: 12px; height: 34px;
@@ -2800,14 +2890,43 @@ export component MainWindow inherits Window {
                         text: UiStrings.ok; height: 34px; horizontal-stretch: 1;
                         enabled: root.lan-mode ? !root.lan-password-pending : !root.password-change-pending;
                         clicked => {
-                            if (root.reset-password(root.new-password-input)) {
-                                root.new-password-input = "";
-                                root.reset-password-invalid = false;
-                                root.reset-password-open = false;
-                            } else { root.reset-password-invalid = true; }
+                            root.permanent-password-mismatch-error = false;
+                            if (root.password-mode-permanent) {
+                                if (root.permanent-password-input != root.permanent-password-confirm-input) {
+                                    root.reset-password-invalid = true;
+                                    root.permanent-password-mismatch-error = true;
+                                } else if (root.set-permanent-password(root.permanent-password-input)) {
+                                    if (root.lan-mode) {
+                                        root.set-password-policy(
+                                            root.password-rotate-index == 1 ? 30 :
+                                            root.password-rotate-index == 2 ? 60 :
+                                            root.password-rotate-index == 3 ? 360 :
+                                            root.password-rotate-index == 4 ? 1440 : 0,
+                                            root.password-rotate-after-session);
+                                    }
+                                    root.permanent-password-input = "";
+                                    root.permanent-password-confirm-input = "";
+                                    root.reset-password-invalid = false;
+                                    root.reset-password-open = false;
+                                } else { root.reset-password-invalid = true; }
+                            } else {
+                                if (root.reset-password(root.new-password-input)) {
+                                    if (root.lan-mode) {
+                                        root.set-password-policy(
+                                            root.password-rotate-index == 1 ? 30 :
+                                            root.password-rotate-index == 2 ? 60 :
+                                            root.password-rotate-index == 3 ? 360 :
+                                            root.password-rotate-index == 4 ? 1440 : 0,
+                                            root.password-rotate-after-session);
+                                    }
+                                    root.new-password-input = "";
+                                    root.reset-password-invalid = false;
+                                    root.reset-password-open = false;
+                                } else { root.reset-password-invalid = true; }
+                            }
                         }
                     }
-                    SecondaryButton { text: UiStrings.cancel; height: 34px; horizontal-stretch: 1; clicked => { root.new-password-input = ""; root.reset-password-invalid = false; root.reset-password-open = false; } }
+                    SecondaryButton { text: UiStrings.cancel; height: 34px; horizontal-stretch: 1; clicked => { root.new-password-input = ""; root.permanent-password-input = ""; root.permanent-password-confirm-input = ""; root.reset-password-invalid = false; root.reset-password-open = false; } }
                 }
             }
         }
@@ -3160,14 +3279,14 @@ export component MainWindow inherits Window {
             }
             if !root.lan-open && root.connection-password-required && !root.connection-validating: PasswordInput {
                 x: (parent.width - self.width) / 2; y: connection-prompt-text.y + connection-prompt-text.height + 16px;
-                width: 164px; height: 36px; text-size: 16px;
+                width: 164px; height: 36px; text-size: 16px; max-length: 64;
                 border-radius: UiRadius.control;
                 text <=> root.connection-password;
                 accepted => { root.submit-connection-password(); }
             }
             if root.lan-open && !root.lan-connecting: PasswordInput {
                 x: (parent.width - self.width) / 2; y: connection-prompt-text.y + connection-prompt-text.height + 16px;
-                width: 164px; height: 36px; text-size: 16px; max-length: 6;
+                width: 164px; height: 36px; text-size: 16px; max-length: 64;
                 border-radius: UiRadius.control;
                 text <=> root.lan-access-password;
                 accepted => { root.submit-connection-password(); }
@@ -3203,7 +3322,10 @@ export component MainWindow inherits Window {
                 }
                 if root.prompt-password-required && !root.prompt-validating: WorkbenchButton {
                     primary: true; text: root.lan-open && root.lan-key-change != "" ? GalleryStrings.texts[223] : UiStrings.ok;
-                    enabled: !root.lan-open || (root.lan-retry-after == 0 && root.lan-access-password.character-count == 6);
+                    enabled: !root.lan-open || (root.lan-retry-after == 0 &&
+                        (root.lan-access-password.character-count == 6 ||
+                         (root.lan-access-password.character-count >= 8 &&
+                          root.lan-access-password.character-count <= 64)));
                     clicked => { root.submit-connection-password(); }
                 }
                 if !root.prompt-password-required && !root.prompt-pending: WorkbenchButton {
@@ -3701,7 +3823,7 @@ export component MainWindow inherits Window {
         DialogSurface {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 360px; height: root.self-host-settings-error == "" ? 266px : 322px;
+            width: 360px; height: root.self-host-settings-error == "" ? 324px : 380px;
             border-radius: UiRadius.surface; outline-color: UiSurface.edge; background: #f8fafc;
             TouchArea { clicked => { focus-sink.focus(); } }
             Text {
@@ -3722,8 +3844,15 @@ export component MainWindow inherits Window {
                 normal-outline-color: UiSurface.edge;
                 text <=> root.server-port; input-type: InputType.number;
             }
+            Text { x: 18px; y: 184px; width: parent.width - 36px; height: 20px; text: UiStrings.server-auth-code; color: #34445a; font-size: 12px; overflow: elide; vertical-alignment: center; }
+            RoundedLineEdit {
+                x: 18px; y: 208px; width: parent.width - 36px; height: 30px;
+                surrounding-background: #f8fafc;
+                normal-outline-color: UiSurface.edge;
+                text <=> root.server-auth-code; input-type: InputType.password;
+            }
             if root.self-host-settings-error != "": Text {
-                x: 18px; y: 186px; width: parent.width - 36px; height: 48px;
+                x: 18px; y: 244px; width: parent.width - 36px; height: 48px;
                 text: root.self-host-settings-error; color: #c53e3e; font-size: 11px; wrap: word-wrap;
             }
             SurfaceSeparator { x: 18px; y: parent.height - 66px; width: parent.width - 36px; height: 1px; outline-color: UiSurface.separator; }

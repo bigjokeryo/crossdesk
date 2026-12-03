@@ -29,6 +29,13 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     request_["device_key"] = {{"version", 1}, {"public_key", identity->PublicKey()}};
     request_.erase("reconnect_token");
     request_.erase("reconnect_version");
+    // Custom-server authorization code: sent as a top-level field on every
+    // PrepareLogin/Challenge reply. Omitted for public servers (empty).
+    if (!server_auth_code_.empty()) {
+      request_["server_auth_code"] = server_auth_code_;
+    } else {
+      request_.erase("server_auth_code");
+    }
     phase_ = Phase::AwaitingChallenge;
     return output(request_);
   }

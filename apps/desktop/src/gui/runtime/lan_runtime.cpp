@@ -129,6 +129,7 @@ void GuiRuntime::InitializeLan() {
     if (session->incoming) {
       std::unique_lock lock(remote_sessions_mutex_);
       lan_controllers_.erase(session->key);
+      if (lan_) lan_->SessionEnded();  // Rotate temporary password after session.
     } else if (auto props = FindRemoteSession(session->key))
       CloseRemoteSession(props);
   };
@@ -177,7 +178,8 @@ void GuiRuntime::ConnectLan(const std::string& address, unsigned port,
     props->enable_mouse_control_ = !background;
     props->audio_capture_button_pressed_ = !background;
     props->remember_password_ = remember_password;
-    if (remember_password && lan::ValidPassword(password))
+    if (remember_password && password.size() <= sizeof(props->remote_password_) &&
+        (lan::ValidPassword(password) || lan::ValidPermanentPassword(password)))
       std::memcpy(props->remote_password_, password.data(), password.size());
     auto session =
         lan_->Connect(address, port, std::move(password), lan_expected_key_,

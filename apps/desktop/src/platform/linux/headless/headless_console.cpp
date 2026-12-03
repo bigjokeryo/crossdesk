@@ -19,12 +19,24 @@
 namespace crossdesk {
 namespace {
 bool ValidPassword(const std::string& password) {
-  if (password.size() != 6) return false;
-  for (unsigned char c : password) {
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-          (c >= '0' && c <= '9'))) return false;
+  // Temporary: exactly 6 ASCII letters/digits. Permanent: 8-64 characters
+  // with at least one upper-case, one lower-case and one digit.
+  if (password.size() == 6) {
+    for (unsigned char c : password) {
+      if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9'))) return false;
+    }
+    return true;
   }
-  return true;
+  if (password.size() < 8 || password.size() > 64) return false;
+  bool upper = false, lower = false, digit = false;
+  for (unsigned char c : password) {
+    if (c >= 'A' && c <= 'Z') upper = true;
+    else if (c >= 'a' && c <= 'z') lower = true;
+    else if (c >= '0' && c <= '9') digit = true;
+    else return false;
+  }
+  return upper && lower && digit;
 }
 }  // namespace
 

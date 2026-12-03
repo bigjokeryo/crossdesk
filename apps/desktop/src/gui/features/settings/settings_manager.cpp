@@ -144,6 +144,26 @@ std::filesystem::path TemporaryPathFor(
   return temporary;
 }
 
+// A stored identity is "9digitID@password". The password is either a 6-char
+// alphanumeric temporary password or an 8-64 char permanent password with at
+// least one uppercase, one lowercase and one digit (ASCII letters/digits only).
+bool ValidIdentityPassword(const std::string& password) {
+  if (password.size() == 6) {
+    return password.find_first_not_of(
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") ==
+        std::string::npos;
+  }
+  if (password.size() < 8 || password.size() > 64) return false;
+  bool upper = false, lower = false, digit = false;
+  for (const char c : password) {
+    if (c >= 'A' && c <= 'Z') upper = true;
+    else if (c >= 'a' && c <= 'z') lower = true;
+    else if (c >= '0' && c <= '9') digit = true;
+    else return false;
+  }
+  return upper && lower && digit;
+}
+
 bool FlushFileToDisk(FILE *file) {
   if (!file || std::fflush(file) != 0) {
     return false;
@@ -249,8 +269,9 @@ bool WriteFileAtomically(const std::filesystem::path &target,
 SettingsManager::SettingsManager(GuiRuntime &owner) : owner_(owner) {}
 
 bool SettingsManager::ApplyHostIdentity(const std::string& identity, bool self_hosted) {
-  if (identity.size() != 16 || identity[9] != '@' ||
-      identity.substr(0, 9).find_first_not_of("0123456789") != std::string::npos)
+  if (identity.size() < 11 || identity.size() > 74 || identity[9] != '@' ||
+      identity.substr(0, 9).find_first_not_of("0123456789") != std::string::npos ||
+      !ValidIdentityPassword(identity.substr(10)))
     return false;
   std::lock_guard lock(cache_mutex_);
   ActivateIdentity(identity.c_str(), self_hosted);
@@ -304,38 +325,81 @@ int SettingsManager::SaveLocked() {
 }
 
 bool SettingsManager::ReadV3Locked() {
+  const auto cache_path = owner_.cache_path_ + "/secure_cache_v3.enc";
   CacheV3 loaded{};
 #if defined(__linux__) && !defined(__OHOS__)
-  if (!ReadCredentialCache(owner_.cache_path_ + "/secure_cache_v3.enc",
-                           &loaded, sizeof(loaded))) {
-    return false;
-  }
+  const bool read_v4 = ReadCredentialCache(cache_path, &loaded, sizeof(loaded));
 #else
-  std::ifstream cache_file(owner_.cache_path_ + "/secure_cache_v3.enc",
-                           std::ios::binary);
-  if (!cache_file) {
-    return false;
-  }
-
-  cache_file.read(reinterpret_cast<char *>(&loaded), sizeof(loaded));
-  if (cache_file.gcount() != static_cast<std::streamsize>(sizeof(loaded))) {
-    LOG_WARN("Ignore invalid v3 credential cache");
-    return false;
+  bool read_v4 = false;
+  {
+    std::ifstream cache_file(cache_path, std::ios::binary);
+    if (cache_file) {
+      cache_file.read(reinterpret_cast<char *>(&loaded), sizeof(loaded));
+      read_v4 = cache_file.gcount() == static_cast<std::streamsize>(sizeof(loaded));
+    }
   }
 #endif
-  if (!credential_cache::Valid(loaded)) {
+  if (read_v4 && credential_cache::Valid(loaded)) {
+    loaded.base.client_id_with_password
+        [sizeof(loaded.base.client_id_with_password) - 1] = '\0';
+    loaded.base.self_hosted_id[sizeof(loaded.base.self_hosted_id) - 1] = '\0';
+    loaded.pending_identity[sizeof(loaded.pending_identity) - 1] = '\0';
+    loaded.pending_server_host[sizeof(loaded.pending_server_host) - 1] = '\0';
+    loaded.pending_request_id[sizeof(loaded.pending_request_id) - 1] = '\0';
+    cache_v3_ = loaded;
+    cache_v2_ = loaded.base;
+    return true;
+  }
+
+  // A pre-v4 file has the same name but the old 17-byte identity buffers.
+  // Read it with the legacy layout, widen it in memory, then persist version 4.
+  CacheV3Legacy legacy{};
+#if defined(__linux__) && !defined(__OHOS__)
+  const bool read_legacy = ReadCredentialCache(cache_path, &legacy, sizeof(legacy));
+#else
+  bool read_legacy = false;
+  {
+    std::ifstream cache_file(cache_path, std::ios::binary);
+    if (cache_file) {
+      cache_file.read(reinterpret_cast<char *>(&legacy), sizeof(legacy));
+      read_legacy = cache_file.gcount() == static_cast<std::streamsize>(sizeof(legacy));
+    }
+  }
+#endif
+  if (!read_legacy || !credential_cache::ValidLegacy(legacy)) {
     LOG_WARN("Ignore invalid v3 credential cache");
     return false;
   }
 
-  loaded.base.client_id_with_password
-      [sizeof(loaded.base.client_id_with_password) - 1] = '\0';
-  loaded.base.self_hosted_id[sizeof(loaded.base.self_hosted_id) - 1] = '\0';
-  loaded.pending_identity[sizeof(loaded.pending_identity) - 1] = '\0';
-  loaded.pending_server_host[sizeof(loaded.pending_server_host) - 1] = '\0';
-  loaded.pending_request_id[sizeof(loaded.pending_request_id) - 1] = '\0';
-  cache_v3_ = loaded;
-  cache_v2_ = loaded.base;
+  CacheV3 migrated{};
+  CopyString(migrated.base.client_id_with_password, legacy.client_id_with_password);
+  migrated.base.language = legacy.language;
+  migrated.base.legacy_video_quality = legacy.legacy_video_quality;
+  migrated.base.legacy_video_frame_rate = legacy.legacy_video_frame_rate;
+  migrated.base.video_encode_format = legacy.video_encode_format;
+  migrated.base.legacy_enable_hardware_video_codec =
+      legacy.legacy_enable_hardware_video_codec;
+  migrated.base.enable_turn = legacy.enable_turn;
+  migrated.base.enable_srtp = legacy.enable_srtp;
+  std::memcpy(migrated.base.key, legacy.key, sizeof(migrated.base.key));
+  std::memcpy(migrated.base.iv, legacy.iv, sizeof(migrated.base.iv));
+  CopyString(migrated.base.self_hosted_id, legacy.self_hosted_id);
+  migrated.magic = credential_cache::kMagic;
+  migrated.version = credential_cache::kVersion;
+  CopyString(migrated.pending_identity, legacy.pending_identity);
+  CopyString(migrated.pending_server_host, legacy.pending_server_host);
+  migrated.pending_server_port = legacy.pending_server_port;
+  migrated.pending_self_hosted = legacy.pending_self_hosted;
+  CopyString(migrated.pending_request_id, legacy.pending_request_id);
+  migrated.checksum =
+      credential_cache::Checksum(&migrated, offsetof(CacheV3, checksum));
+
+  cache_v3_ = migrated;
+  cache_v2_ = migrated.base;
+  if (SaveLocked() != 0) {
+    LOG_WARN("Failed to persist migrated v4 credential cache");
+  }
+  LOG_INFO("Migrated credential cache from v3 to v4");
   return true;
 }
 
@@ -665,7 +729,7 @@ void SettingsManager::PersistSelfHostedIdentity(const char *client_id) {
 }
 
 std::filesystem::path SettingsManager::ConfiguredHistoryDirectory() const {
-  const auto [_, address, port] = GetSignalServerSettings(*owner_.config_center_);
+  const auto [_, address, port, auth_code] = GetSignalServerSettings(*owner_.config_center_);
   return std::filesystem::path(owner_.cache_path_) / "recent_servers" /
          Thumbnail::Digest(HistoryServerEndpoint(address, port));
 }

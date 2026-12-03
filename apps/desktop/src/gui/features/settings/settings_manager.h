@@ -72,6 +72,7 @@ private:
   using CacheV1 = credential_cache::CacheV1;
   using CacheV2 = credential_cache::CacheV2;
   using CacheV3 = credential_cache::CacheV3;
+  using CacheV3Legacy = credential_cache::CacheV3Legacy;
 
   int SaveLocked();
   bool ReadV3Locked();

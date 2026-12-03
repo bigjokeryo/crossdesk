@@ -732,6 +732,7 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"console_setting_self_hosted", "自托管"},
   {"console_setting_host", "服务器地址"},
   {"console_setting_port", "信令端口"},
+  {"console_setting_auth_code", "服务器授权码"},
   {"console_setting_privacy", "连接时自动开启隐私屏"},
   {"console_setting_files", "文件保存目录"},
   {"console_setting_autostart", "登录桌面时自启"},
@@ -750,6 +751,22 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"password", "密码"},
   {"refresh_password", "刷新随机密码"},
   {"password_format_invalid", "密码必须为 6 位英文字母或数字。"},
+  {"permanent_password", "永久密码（8-64 位，含大小写字母和数字）"},
+  {"permanent_password_confirm", "确认永久密码"},
+  {"permanent_password_hint", "永久密码不随临时密码自动变更，请妥善保管。"},
+  {"invalid_permanent_password", "永久密码须 8-64 位，包含大写字母、小写字母和数字"},
+  {"permanent_password_mismatch", "两次输入的永久密码不一致"},
+  {"password_policy", "临时密码策略"},
+  {"password_rotate_frequency", "自动变更频率"},
+  {"rotate_off", "不自动变更"},
+  {"rotate_30m", "每 30 分钟"},
+  {"rotate_1h", "每 1 小时"},
+  {"rotate_6h", "每 6 小时"},
+  {"rotate_1d", "每 1 天"},
+  {"rotate_after_session", "远控结束后更新临时密码"},
+  {"password_policy_saved", "密码与策略已保存"},
+  {"password_mode_temporary", "临时密码（6 位，可自动变更）"},
+  {"password_mode_permanent", "永久密码（复杂密码）"},
   {"remote_desktop", "远程桌面"},
   {"device_name", "设备名称"},
   {"remote_id", "对端 ID"},
@@ -824,6 +841,7 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"self_hosted_address_invalid", "请输入有效的主机名、IP 或 HTTPS/WSS 信令地址，可包含路径。"},
   {"self_hosted_port_invalid", "请输入 1–65535 范围内的信令端口。"},
   {"self_hosted_save_failed", "配置保存失败，请检查配置目录是否可写后重试。"},
+  {"server_auth_code", "服务器授权码（可选）"},
   {"ok", "确认"},
   {"cancel", "取消"},
   {"new_password", "请输入六位密码:"},
@@ -1334,6 +1352,7 @@ inline constexpr const char* kSlintLiterals[] = {
   X(console_setting_self_hosted) \
   X(console_setting_host) \
   X(console_setting_port) \
+  X(console_setting_auth_code) \
   X(console_setting_privacy) \
   X(console_setting_files) \
   X(console_setting_autostart) \
@@ -1352,6 +1371,22 @@ inline constexpr const char* kSlintLiterals[] = {
   X(password) \
   X(refresh_password) \
   X(password_format_invalid) \
+  X(permanent_password) \
+  X(permanent_password_confirm) \
+  X(permanent_password_hint) \
+  X(invalid_permanent_password) \
+  X(permanent_password_mismatch) \
+  X(password_policy) \
+  X(password_rotate_frequency) \
+  X(rotate_off) \
+  X(rotate_30m) \
+  X(rotate_1h) \
+  X(rotate_6h) \
+  X(rotate_1d) \
+  X(rotate_after_session) \
+  X(password_policy_saved) \
+  X(password_mode_temporary) \
+  X(password_mode_permanent) \
   X(remote_desktop) \
   X(device_name) \
   X(remote_id) \
@@ -1426,6 +1461,7 @@ inline constexpr const char* kSlintLiterals[] = {
   X(self_hosted_address_invalid) \
   X(self_hosted_port_invalid) \
   X(self_hosted_save_failed) \
+  X(server_auth_code) \
   X(ok) \
   X(cancel) \
   X(new_password) \

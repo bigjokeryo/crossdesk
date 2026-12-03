@@ -241,6 +241,9 @@ int ConfigCenter::Load(LoadMode mode) {
   } else {
     signal_server_port_ = 0;
   }
+  // Authorization code is only meaningful for the self-hosted endpoint.
+  server_auth_code_ =
+      enable_self_hosted_ ? ini_->GetValue(section_, "server_auth_code", "") : "";
   enable_autostart_ =
       ini_->GetBoolValue(section_, "enable_autostart", enable_autostart_);
   enable_daemon_ = ini_->GetBoolValue(section_, "enable_daemon", enable_daemon_);
@@ -385,6 +388,9 @@ int ConfigCenter::Save() {
     ini_->SetValue(section_, "signal_server_host", signal_server_host_.c_str());
     ini_->SetLongValue(section_, "signal_server_port",
                       static_cast<long>(signal_server_port_));
+    ini_->SetValue(section_, "server_auth_code", server_auth_code_.c_str());
+  } else {
+    ini_->Delete(section_, "server_auth_code");
   }
 
   ini_->SetBoolValue(section_, "enable_autostart", enable_autostart_);
@@ -631,6 +637,14 @@ int ConfigCenter::SetSelfHosted(bool enabled) {
   if (enabled && (signal_server_host_.empty() || signal_server_port_ < 1 || signal_server_port_ > 65535)) return -1;
   if (StoreValues({{"enable_self_hosted", enabled ? "true" : "false"}}) != 0) return -1;
   enable_self_hosted_ = enabled;
+  return 0;
+}
+
+int ConfigCenter::SetServerAuthCode(const std::string& auth_code) {
+  // Bound the value to what the signaling server accepts on the wire.
+  if (auth_code.size() > 256 || auth_code.find('\0') != std::string::npos) return -1;
+  if (StoreValues({{"server_auth_code", auth_code}}) != 0) return -1;
+  server_auth_code_ = auth_code;
   return 0;
 }
 
@@ -969,6 +983,8 @@ int ConfigCenter::GetDefaultSignalServerPort() const {
 }
 
 bool ConfigCenter::IsSelfHosted() const { return enable_self_hosted_; }
+
+std::string ConfigCenter::GetServerAuthCode() const { return server_auth_code_; }
 
 bool ConfigCenter::IsEnableAutostart() const {
 #ifdef _WIN32

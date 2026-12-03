@@ -1908,6 +1908,7 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
 #endif
   main->set_server_host(signal_server_ip_self_);
   main->set_server_port(signal_server_port_self_);
+  main->set_server_auth_code(UiText(config_center_->GetServerAuthCode()));
   main->set_self_host_settings_error("");
   main->set_gallery_resolution_index(ui_->gallery.stream_settings.resolution);
   main->set_gallery_frame_rate_index(ui_->gallery.stream_settings.FrameRateIndex());
@@ -2122,6 +2123,12 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     }
     return true;
   });
+  main->on_set_permanent_password([this, main](slint::SharedString value) {
+    return SetPermanentPassword(std::string(value));
+  });
+  main->on_set_password_policy([this, main](int rotate_minutes, bool rotate_after_session) {
+    return SetPasswordPolicy(rotate_minutes, rotate_after_session);
+  });
   main->on_refresh_password([this] {
     const auto password = GenerateRandomPassword(password_saved_);
     if (!password) {
@@ -2211,7 +2218,9 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
             recent.lan.port != port)
           continue;
         lan_expected_key_ = recent.lan.fingerprint;
-        if (use_saved_password && recent.remember_password && lan::ValidPassword(recent.password) &&
+        if (use_saved_password && recent.remember_password &&
+            (lan::ValidPassword(recent.password) ||
+             lan::ValidPermanentPassword(recent.password)) &&
             (!lan::IsDnsName(address) ||
              lan::ValidFingerprint(lan_expected_key_))) {
           lan_saved_password_ = true;
@@ -2349,6 +2358,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     main->set_server_port(signal_port > 0
                                    ? UiText(std::to_string(signal_port))
                                    : slint::SharedString{});
+    main->set_server_auth_code(UiText(config_center_->GetServerAuthCode()));
   });
   main->on_cancel_update([this] {
 #if CROSSDESK_HAS_UPDATER
@@ -2452,7 +2462,8 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
                                              bool remember) {
     const auto props = FindRemoteSession(ui_->connection_dialog_remote_id);
     const std::string password(value);
-    if (!props || password.empty() || password.size() > 6) {
+    if (!props || password.empty() || password.size() > 64 ||
+        password.find('\0') != std::string::npos) {
       return;
     }
     if (!props->connection_auth_.Begin(password)) return;
@@ -3464,12 +3475,46 @@ void GuiApplication::ShareLocalCursorState() {
   }
 }
 
+bool GuiApplication::SetPermanentPassword(const std::string& password) {
+  if (!lan::ValidPermanentPassword(password)) return false;
+  if (!LanAvailable()) {
+    // Cloud path: the permanent password lives on the signaling server as a
+    // second verifier alongside the temporary one. RequestPasswordChange
+    // auto-detects the kind from the password complexity.
+    return RequestPasswordChange(password);
+  }
+  try {
+    lan_->SetPermanentPassword(password);
+    lan_error_.clear();
+    return true;
+  } catch (const std::exception& error) {
+    lan_error_ = error.what();
+    return false;
+  }
+}
+bool GuiApplication::SetPasswordPolicy(int rotate_minutes,
+                                       bool rotate_after_session) {
+  // Rotation policy is a property of the locally managed LAN temporary
+  // password. Cloud/ID passwords are generated and stored by the signaling
+  // server, which has no per-device rotation scheduler; the UI hides these
+  // controls outside LAN mode, so this is intentionally a no-op there.
+  if (!LanAvailable()) return true;
+  try {
+    lan_->SetPasswordPolicy(rotate_minutes, rotate_after_session);
+    lan_error_.clear();
+    return true;
+  } catch (const std::exception& error) {
+    lan_error_ = error.what();
+    return false;
+  }
+}
 bool GuiApplication::RequestPasswordChange(const std::string &password) {
   if (!IdConnectionsAllowed()) return false;
 #ifdef _WIN32
   if (managed_host_frontend_) {
-    if (password.size() != 6 || password.find_first_not_of(
-        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != std::string::npos)
+    if (!(password.size() == 6 && password.find_first_not_of(
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == std::string::npos) &&
+        !lan::ValidPermanentPassword(password))
       return false;
     if (!SendLocalHostCommand({{"op", "password"}, {"password", password}})) {
       offline_warning_text_ = service_host_in_other_session_
@@ -3487,9 +3532,11 @@ bool GuiApplication::RequestPasswordChange(const std::string &password) {
     (void)message;
 #endif
   };
-  if (password.size() != 6 ||
-      password.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") !=
-          std::string::npos) {
+  const bool temporary_ok =
+      password.size() == 6 &&
+      password.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") ==
+          std::string::npos;
+  if (!temporary_ok && !lan::ValidPermanentPassword(password)) {
     notify("console_password_invalid");
     return false;
   }
@@ -3546,7 +3593,8 @@ bool GuiApplication::RequestPasswordChange(const std::string &password) {
 
   const nlohmann::json request = {{"type", "change_password"},
                                 {"request_id", request_id},
-                                {"new_password", password}};
+                                {"password_kind", lan::ValidPermanentPassword(password) ? "permanent" : "temporary"},
+                                 {"new_password", password}};
   const std::string message = request.dump();
   if (PeerSendSignalMessage(peer_, message.data(), message.size()) != 0) {
     {
@@ -3679,7 +3727,9 @@ void GuiApplication::HandleCredentialRecovery() {
       password_change_error_.clear();
     }
     const auto message = nlohmann::json{{"type", "change_password"},
-        {"request_id", request_id}, {"new_password", password}}.dump();
+        {"request_id", request_id},
+        {"password_kind", lan::ValidPermanentPassword(password) ? "permanent" : "temporary"},
+        {"new_password", password}}.dump();
     if (PeerSendSignalMessage(peer_, message.data(), message.size()) != 0) {
       std::lock_guard lock(password_change_mutex_);
       password_change_result_ready_ = true;
@@ -5428,6 +5478,12 @@ bool GuiApplication::ValidateSelfHostedSettingsFromUi(bool gallery_window) {
         localization::self_hosted_port_invalid[localization_language_index_]));
     return false;
   }
+  const auto auth_code = std::string(main->get_server_auth_code());
+  if (auth_code.size() > 256 || auth_code.find('\0') != std::string::npos) {
+    main->set_self_host_settings_error(UiText(
+        localization::Literal("服务器授权码不能超过 256 个字符。", localization_language_index_)));
+    return false;
+  }
   main->set_server_host(UiText(std::string(address.host) + address.target));
   main->set_server_port(UiText(std::to_string(*port)));
   main->set_self_host_settings_error("");
@@ -5651,6 +5707,7 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   }
   if ((has_endpoint && config_center_->SetServerEndpoint(
           std::string(main->get_server_host()), *ParsePort(main->get_server_port())) != 0) ||
+      config_center_->SetServerAuthCode(std::string(main->get_server_auth_code())) != 0 ||
       config_center_->SetSelfHosted(main->get_self_hosted_enabled()) != 0) {
     if (wall_changed && !previous_wall.Save(shared_wall_path))
       LOG_ERROR("Failed to restore DeskHub settings after common save failure");
@@ -6659,17 +6716,16 @@ bool GuiApplication::AddGalleryDevice(const std::string& input,
           ui_->wall->global<ui::LanStrings>().invoke_error_message(UiText(e.what())));
       return false;
     }
-    if (!lan::ValidPassword(password))
-      return error("访问密码必须为 6 位英文字母或数字，区分大小写。");
+    if (!lan::ValidPassword(password) && !lan::ValidPermanentPassword(password))
+      return error("访问密码必须为 6 位英文字母或数字，或 8–64 位包含大小写字母与数字的密码。");
   } else {
     id = gallery::Workspace::NormalizeId(input);
     if (!gallery::Workspace::ValidId(id))
       return error("请输入有效的 9 位设备 ID");
-    if (password.empty() || password.size() > 6 ||
-        password.find_first_not_of(
-            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") !=
-            std::string::npos)
-      return error("请输入 1–6 位英文字母或数字密码");
+    if (password.empty() || password.size() > 64 ||
+        password.find('\0') != std::string::npos ||
+        (!lan::ValidPassword(password) && !lan::ValidPermanentPassword(password)))
+      return error("请输入 6 位英文字母或数字，或 8–64 位包含大小写字母与数字的密码");
     if (!signal_connected_ && !DetachedHostFrontend())
       return error("尚未连接服务器，请稍后重试");
   }
