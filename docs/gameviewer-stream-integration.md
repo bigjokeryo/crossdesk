@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v18，2026-12 第十七轮"构建口径与上传段计时"后）变更摘要**
+> **本版（v19，2026-12 第十八轮"日志读法"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -21,6 +21,7 @@
 > 16. **第十五轮（v15 → v16，把 BGRA→NV12 拆成并行分带）**：审计第 ③ 项"`ARGBToNV12` 移出采集线程"的轻量版——不搬线程，而是把整帧转换按偶数行切成最多 4 条带并行（`apps/desktop/src/screen_capturer/nv12_convert.h/.cpp`，`ConvertBgraToNv12Parallel()`），`ScreenCapturerDxgi::ConvertFrame()` 改走它。用例 `apps/desktop/tests/nv12_convert_test.cpp`（21 条断言，与单线程参考逐字节比较，含奇数高/空指针/奇数宽拒绝与 stride 大于宽度）。`crossdesk` 构建 ok 44.9 s。**未验证**：每帧起线程的开销与内存带宽上限下的实际收益。
 > 17. **第十六轮（v16 → v17，采集段分段计时）**：第十五轮实测把"`ARGBToNV12` 是大头"推翻，嫌疑转到 `Map` 回读与纹理上传，但采集器只有一个合并的 `convert_avg_us`。`ScreenCapturerDxgi` 现在按 5 s 窗口分别输出 `rotate_avg_us`/`cursor_avg_us`/`nv12_avg_us` 与 `map_miss_percent`（`Map` 返回"仍在绘制"的比例），让"回读是主要成本"这条能被同一行日志证实或证伪。
 > 18. **第十七轮（v17 → v18，构建口径与上传段计时）**：默认 `USE_CUDA=false`，本机 `minirtc` 根本不编译 NVENC 源，只有 CI 发布构建带 `--USE_CUDA=true`——E1/S3 的 NVENC 结论适用范围因此被限定；同时给 `NvEncoderD3D11::Upload` 补了 `avg_us` 打点。
+> 19. **第十八轮（v18 → v19，日志读法）**：新增 `scripts/latency_report.ps1`，把 S0/S1/S2/E1 的六种打点行收成一段输出；补 §4.5 的"读法"表（含 `samples × 帧率` 的对照法），并修正第九轮误用的二级标题。
 
 ## 1. 结论摘要
 
@@ -319,7 +320,28 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 - 移植 `streamer-config.json` 语义（`GTX\s*6..9`/`NVIDIA\s*QUADRO` 正则禁 H265、按 brand/model 限解码）到 CrossDesk 配置：`config_center` 加 `disable_h265_codec` 规则段，本地匹配 `GetGraphicCardInfoFromWmi` 等价的 WMI 查询。
 
-### 4.5 明确不做（Non-goals）
+### 4.5 读日志：`scripts/latency_report.ps1`
+
+S0 之后打点已经散在五处，但要回答"这一轮到底慢在哪"得同时看六行日志。脚本把它们收成一段输出：
+
+```powershell
+.\scripts\latency_report.ps1 -Path logs\crossdesk.log            # 全部通道
+.\scripts\latency_report.ps1 -Path logs\crossdesk.log -Channel video-1
+```
+
+它认这六种行（都无需改代码，现有构建就有）：
+
+| 行 | 回答什么问题 | 何时才有 |
+| --- | --- | --- |
+| `Send egress frame age: channel=… avg_ms=… p95_ms=…` | 采集到出网的总帧龄，按通道，另给出峰值 | 发布构建 + 有活动会话（S0-B） |
+| `DXGI capture path: … gpu_percent=… convert_avg_us=… rotate_avg_us=… cursor_avg_us=… nv12_avg_us=… map_miss_percent=…` | 采集段是 GPU 直通还是 CPU 中转，各段多少 | 采集在跑（E1-c） |
+| `NVENC upload: avg_us=…` | 纹理上传段 | 只在 `USE_CUDA=1` 的构建里有 |
+| `Awaiting keyframe: … max_ms=… over_2s=… buckets[...]` | 丢包后等了多久关键帧（S1/S2 的判据） | 发生过恢复（S1 打点） |
+| `Recovery retry budget: retries=… schedule=… rtt_ms=…` | 自适应重试在切换档位 | 开了 `adaptive_recovery_retries`（S2） |
+| `Recovery hard deadline clamps the retry schedule` | 截止把重试表截短了（说好的 4 次只发得出 3 次） | 同上 |
+
+用法上有一条容易踩：`Send egress frame age` 里 `samples` 是 10 s 窗口的帧数，若远小于 `帧率 × 10`，说明发送侧根本没按预期频率出帧（编码掉帧或渲染没跟上），先看这个比值再看延迟。
+### 4.6 明确不做（Non-goals）
 
 - **音频**：`nevaudio.sys` 内核虚拟音频与 AEC3 管线差异维持现状（WASAPI 已达标），本轮不投入。
 - **自研内核输入驱动**（`uuycinput.sys` 的 multi_mouse/pen 级注入）：`SendInput` + ViGEmBus（E4）覆盖键鼠+手柄主路径，不引入签名驱动运维成本。
@@ -483,7 +505,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | 附带产物 | 解码回放闭环（编码 → 丢帧 → 解码 → PSNR）可直接复用于 S1-B2 的"丢包后多少帧恢复"验收 |
 | 附带产物 | `tests/nvenc/intra_refresh_spike.cpp` + target `minirtc_nvenc_intra_refresh_spike`；只读钩子 `NvEncoder::GetLastIntraMbCount()` 与 `NvEncoder::GetEncodeStats()`（供日后换驱动/换卡复测） |
 
-## 第九轮（v9 → v10，S1-A 短 GOP 锚）
+### 第九轮（v9 → v10，S1-A 短 GOP 锚）
 
 触发：第八轮把 S3 的 NVENC 路径判死后，§4.2 S1-A 成为唯一兜底，但代码里只有环境变量，没有产品侧可配的短 GOP 周期。
 
@@ -584,3 +606,11 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | 验证方式 | 本机改用 spike target（显式 `add_files` nvcodec 源）编译，`build ok` 2.1 s；主构建未改 `USE_CUDA`，避免替用户改构建配置 |
 | 新增打点 | `NvEncoderD3D11::Upload` 的 `UpdateSubresource` 计时，5 s 一行 `NVENC upload: avg_us=… samples=…` |
 | 未覆盖 | 只在 USE_CUDA=1 下存在；WMF 路径的上传发生在 Media Foundation 内部，不可打点，只能用帧龄差分 |
+
+### 第十八轮（v18 → v19，日志读法）
+
+| 事项 | 结论 |
+| --- | --- |
+| 新增 | `scripts/latency_report.ps1`：把六种打点行收成一段输出，按通道汇总帧龄并给出峰值；用合成日志验证过（两条通道、含截断告警、退出码 0） |
+| 动机 | 打点散在五处，实测时要同时看"采集段 / 上传段 / 帧龄 / 等关键帧 / 重试档位"，手翻日志容易漏 |
+| 未覆盖 | 脚本只读日志不做判定；`samples × 帧率` 的比值仍需人工对照 |

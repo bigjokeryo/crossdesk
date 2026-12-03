@@ -1,0 +1,158 @@
+<#
+.SYNOPSIS
+  Summarises the MiniRTC latency gauges from a CrossDesk log.
+
+.DESCRIPTION
+  The gauges are written as ordinary INFO lines every few seconds; reading
+  them by hand means scrolling a lot of unrelated output. This script picks
+  out the six lines that matter and prints one block per channel:
+
+    Send egress frame age        capture -> wire, per path
+    DXGI capture path            GPU/CPU split and per-stage cost
+    NVENC upload                 texture upload cost (CUDA builds only)
+    Awaiting keyframe            how long the receiver waited for an IDR
+    Recovery retry budget        adaptive retry switches
+    Recovery hard deadline ...   schedules truncated by the deadline cap
+
+.EXAMPLE
+  .\latency_report.ps1 -Path logs\crossdesk.log
+
+.EXAMPLE
+  .\latency_report.ps1 -Path logs\crossdesk.log -Channel video-1
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Path,
+    [string]$Channel = ''
+)
+
+if (-not (Test-Path -LiteralPath $Path)) {
+    Write-Error "log not found: $Path"
+    exit 1
+}
+
+$lines = Get-Content -LiteralPath $Path
+$culture = [Globalization.CultureInfo]::InvariantCulture
+
+function To-Num([string]$text, [double]$fallback = 0) {
+    $value = 0.0
+    if ([double]::TryParse($text, [Globalization.NumberStyles]::Float, $culture, [ref]$value)) {
+        return $value
+    }
+    return $fallback
+}
+
+# Path -> last egress sample, and the worst average seen for that path.
+$egress = @{}
+$capture = $null
+$upload = $null
+$keyframe = $null
+$retrySwitches = 0
+$retryLast = $null
+$clamped = 0
+
+foreach ($line in $lines) {
+    $m = [regex]::Match($line, 'Send egress frame age: channel=(\S+) avg_ms=([\d.]+) p95_ms=([\d.]+) samples=(\d+)')
+    if ($m.Success) {
+        $name = $m.Groups[1].Value
+        if ($Channel -ne '' -and $name -ne $Channel) { continue }
+        $avg = To-Num $m.Groups[2].Value
+        $p95 = To-Num $m.Groups[3].Value
+        $count = [int]$m.Groups[4].Value
+        if (-not $egress.ContainsKey($name)) {
+            $egress[$name] = [pscustomobject]@{
+                Channel = $name; AvgMs = $avg; P95Ms = $p95; Samples = $count; PeakAvgMs = $avg; PeakP95Ms = $p95
+            }
+        }
+        else {
+            $row = $egress[$name]
+            $row.AvgMs = $avg
+            $row.P95Ms = $p95
+            $row.Samples = $count
+            if ($avg -gt $row.PeakAvgMs) { $row.PeakAvgMs = $avg }
+            if ($p95 -gt $row.PeakP95Ms) { $row.PeakP95Ms = $p95 }
+        }
+        continue
+    }
+
+    $m = [regex]::Match($line, 'DXGI capture path: gpu_frames=(\d+) cpu_frames=(\d+) gpu_percent=([\d.]+) convert_avg_us=(\d+) rotate_avg_us=(\d+) cursor_avg_us=(\d+) nv12_avg_us=(\d+) map_miss_percent=([\d.]+)')
+    if ($m.Success) {
+        $capture = [pscustomobject]@{
+            GpuFrames   = [int]$m.Groups[1].Value
+            CpuFrames   = [int]$m.Groups[2].Value
+            GpuPercent  = To-Num $m.Groups[3].Value
+            ConvertUs   = [int]$m.Groups[4].Value
+            RotateUs    = [int]$m.Groups[5].Value
+            CursorUs    = [int]$m.Groups[6].Value
+            Nv12Us      = [int]$m.Groups[7].Value
+            MapMissPct  = To-Num $m.Groups[8].Value
+        }
+        continue
+    }
+
+    $m = [regex]::Match($line, 'NVENC upload: avg_us=(\d+) samples=(\d+)')
+    if ($m.Success) {
+        $upload = [pscustomobject]@{ AvgUs = [int]$m.Groups[1].Value; Samples = [int]$m.Groups[2].Value }
+        continue
+    }
+
+    $m = [regex]::Match($line, 'Awaiting keyframe: samples=(\d+) max_ms=(\d+) over_2s=(\d+) buckets\[[^\]]*\]=(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)')
+    if ($m.Success) {
+        $keyframe = [pscustomobject]@{
+            Samples = [int]$m.Groups[1].Value
+            MaxMs   = [int]$m.Groups[2].Value
+            Over2s  = [int]$m.Groups[3].Value
+            Buckets = @(
+                [int]$m.Groups[4].Value, [int]$m.Groups[5].Value, [int]$m.Groups[6].Value, [int]$m.Groups[7].Value
+                [int]$m.Groups[8].Value, [int]$m.Groups[9].Value, [int]$m.Groups[10].Value, [int]$m.Groups[11].Value
+            )
+        }
+        continue
+    }
+
+    $m = [regex]::Match($line, 'Recovery retry budget: retries=(\d+) schedule=([\d,]+) rtt_ms=(\d+) loss_percent=(\d+)')
+    if ($m.Success) {
+        $retrySwitches++
+        $retryLast = $m.Groups[0].Value
+        continue
+    }
+
+    if ($line -match 'Recovery hard deadline clamps the retry schedule') {
+        $clamped++
+    }
+}
+
+if ($egress.Count -gt 0) {
+    Write-Host '== egress frame age (capture -> wire) =='
+    $egress.Values | Sort-Object Channel | Format-Table Channel, AvgMs, P95Ms, PeakAvgMs, PeakP95Ms, Samples -AutoSize
+}
+else {
+    Write-Host '== egress frame age: no samples (is the log from a release build with a live session?) =='
+}
+
+if ($null -ne $capture) {
+    Write-Host '== DXGI capture path (last line) =='
+    Write-Host ("  frames gpu={0} cpu={1} ({2:N1}% shared texture)" -f $capture.GpuFrames, $capture.CpuFrames, $capture.GpuPercent)
+    Write-Host ("  cost   convert={0}us rotate={1}us cursor={2}us nv12={3}us map_miss={4:N1}%" -f `
+            $capture.ConvertUs, $capture.RotateUs, $capture.CursorUs, $capture.Nv12Us, $capture.MapMissPct)
+}
+
+if ($null -ne $upload) {
+    Write-Host '== NVENC upload (last line) =='
+    Write-Host ("  avg_us={0} samples={1}" -f $upload.AvgUs, $upload.Samples)
+}
+
+if ($null -ne $keyframe) {
+    Write-Host '== receiver waiting for a key frame (last line) =='
+    Write-Host ("  samples={0} max_ms={1} over_2s={2}" -f $keyframe.Samples, $keyframe.MaxMs, $keyframe.Over2s)
+    Write-Host ("  buckets <50/<100/<200/<500/<1s/<2s/<5s/>=5s: {0}" -f ($keyframe.Buckets -join ','))
+}
+
+if ($retrySwitches -gt 0) {
+    Write-Host '== recovery retry budget =='
+    Write-Host ("  switches={0} clamped={1}" -f $retrySwitches, $clamped)
+    Write-Host ("  last: {0}" -f $retryLast)
+}
+
+if ($egress.Count -eq 0 -and $null -eq $capture -and $null -eq $upload -and $null -eq $keyframe -and $retrySwitches -eq 0) {
+    Write-Host 'no latency gauge lines found in this log'
+}
