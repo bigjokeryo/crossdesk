@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v21，2026-12 第二十轮"光标-only 帧的 GPU 重合成"后）变更摘要**
+> **本版（v22，2026-12 第二十一轮"首帧第一段打点"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -24,6 +24,7 @@
 > 19. **第十八轮（v18 → v19，日志读法）**：新增 `scripts/latency_report.ps1`，把 S0/S1/S2/E1 的六种打点行收成一段输出；补 §4.5 的"读法"表（含 `samples × 帧率` 的对照法），并修正第九轮误用的二级标题。
 > 20. **第十九轮（v19 → v20，GPU 路径的适用边界）**：GPU 直通路径补上 HDR 条件（原先只排除旋转），HDR 输出改为打日志并回落 CPU 路径——否则 HDR 屏会把未做色调映射的画面直接编码出去。
 > 21. **第二十轮（v20 → v21，光标-only 帧的 GPU 重合成）**：指针在未变化的桌面上移动时不再整帧回读——`Recomposite()` 复用上一帧的桌面副本，只重画光标并重新 Blt；失败才回落到回读。
+> 22. **第二十一轮（v21 → v22，首帧第一段打点）**：接收侧记首个 RTP 包到第一帧交给解码器的耗时（`First frame: wire_to_frame`），S6 的首帧时间从此可以拆段归因。
 
 ## 1. 结论摘要
 
@@ -319,6 +320,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 - ICE 前 UDP `preflight` 探测 RTT（对齐 `ExecutePreflight`），信令并行 DNS（`async_dns_resolver` 语义）。
 - 启动时 codec capability 探测缓存落盘（`encoder/decoder_codec_capability_cache.json` 语义），跨连接复用；探测形态照 GameViewer 独立子进程（`StreamerCodecDetector.exe` + `BatchProbeForAdapter`）把 NVENC/AMF SDK 加载移出主进程热路径（见 S7"架构级"）；服务端可下发按 GPU 型号的 H265 禁用规则（`streamer-config.json` 语义）。
 - 可选：QUIC DataChannel 替代 KCP 观察项（`SetProcessGPUSchedulingPriority` 已归 E1/S7，此处不重复排期）。
+- **落地状态（首帧第一段打点，2026-12-04）**：`rtp_video_receiver.cpp` 在第一个 RTP 包到达时记下时刻，第一帧交给解码器时打一次 `First frame: wire_to_frame=…ms size=… keyframe=…`——这是"首帧时间"里**可归因于接收侧**的那一段（等关键帧 + 装配）。发送侧（采集→编码→出网）用 S0-B 的帧龄反推，中间的解码与呈现由桌面端 `video_latency.h` 的 `received→presented` 覆盖。三段合起来才是完整首帧账本；在此之前 S6 的验收只有"首帧时间 ↓"一个数，无法定位。
 
 #### E5 GPU 型号策略表（0.5 周）
 
@@ -637,3 +639,13 @@ S0 之后打点已经散在五处，但要回答"这一轮到底慢在哪"得同
 | 效果 | 光标移动不再触发 `Map`/`ARGBToNV12`/memcpy；失败路径（合成器不可用、目标槽被占用）仍回落到原回读，行为向后兼容 |
 | 验证 | `xmake -y -j 12 crossdesk` → build ok 53.3s；无 D3D 单测覆盖（需真实设备 + 视频处理器），真机行为待实测 |
 | 前提 | 只在 `CROSSDESK_GPU_CURSOR=1` 且直通路径可用（未旋转、SDR、Intel 或 `USE_CUDA=1` 的 NVIDIA）时生效 |
+
+### 第二十一轮（v21 → v22，首帧第一段打点）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | S6 首帧只有"首帧时间 ↓"这一个数，且此前从未验证；无法区分是等关键帧、装配慢，还是编码/呈现慢 |
+| 做法 | `RtpVideoReceiver` 记首个 RTP 包时刻（atomic，无锁热路径），第一帧交给解码器时打一次 `First frame: wire_to_frame=…ms size=… keyframe=…` |
+| 覆盖范围 | 接收侧"线上到达 → 交给解码器"；发送侧用 S0-B 帧龄，解码/呈现用 `video_latency.h` 的 `received→presented` |
+| 验证 | `minirtc` build ok 16.7s、`crossdesk` build ok 53.4s；无实机会话日志可比对 |
+| 未覆盖 | 首帧的"编码器预热"开销（首个 IDR 的编码耗时）仍需在发送侧单独打点 |
