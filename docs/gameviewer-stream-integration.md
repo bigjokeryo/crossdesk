@@ -144,6 +144,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - **C. LTR marking 反馈（可选）**：`ENCODER_LTR_MARKING_FEEDBACK` 自带"可作恢复参考"语义，最优雅但依赖 S3 的编码侧改造，不单独做。
 - 兼容性：Web 客户端走 libdatachannel + 浏览器 jitter buffer，同步点语义由编码侧决定、对浏览器不新增要求；但 SDP 新增属性和应用层信令需走 `libs/wire` 版本兼容（旧客户端忽略即可）。
 - 验收：注入单包丢失后，`awaiting_keyframe_` 持续时长直方图（新增打点）不再出现 >2 s 的样本（S1-A 短 GOP 保证上界）；端到端"恢复时长 P95 ≤ 500 ms"作为 P1 批次（S1+S2+S3）完成后的整体验收项，不在本节单独卡（S2 前 hard 下限 350 ms 使 500 ms 处于边界）。
+- **落地状态（2026-12-04，直方图打点已就位）**：`RtpVideoReceiver` 新增 `awaiting_keyframe_` 持续时长直方图，三个进入点（`newer_complete_keyframe_available` 达超车、帧同步点超时放弃、`SendKeyFrameRequest(enter_awaiting_state=true)`）都记录起点，帧放行处记录时长并分桶 `<50 / <100 / <200 / <500 / <1s / <2s / <5s / >=5s`，每 10 s 打一行 `Awaiting keyframe: samples=… max_ms=… over_2s=… buckets[...]`。这是"放弃太晚（S2）"与"关键帧没来（S1/S3）"的分界指标，也是 S1/S2 阶段验收的数据来源；不涉及任何线上字节变化，旧对端行为逐字节不变。
 - **S1-B 线上信号方案评审（2026-12-04，实现前的决策记录）**：要害是"接收端怎么知道这一帧是同步点"。三条候选与结论：
   - **方案 1：RTP 头扩展（选定）**。发送端在同步点帧的每个 RTP 包上携带一个 4 字节 `recovery_epoch`，接收端 depacketize 时把它挂到帧上；帧完整且 `epoch` 大于当前 resync 代次，就当作同步点放行。优点：零新增往返、与帧同路到达、丢包时随该帧一起被判定，语义最紧。代价是与现有 abs-send-time 的一字节扩展块**不能混用格式**（RTP 规定一个扩展块要么一字节要么两字节）：直连/局域网模式目前根本没有协商 abs-send-time（`video_channel_send.cpp:138-152` 的 id 来自 SDP），所以直连模式可直接用两字节格式 + 固定 id 32（0x20，避开 1-14 与 15 保留位）；web 模式若浏览器协商了 abs-send-time，则本端**不发**该扩展（浏览器也不需要，它靠自己的 NACK/关键帧逻辑）。
   - **方案 2：数据通道旁路信令（否决）**。每帧一条 SCTP 消息声明 epoch：不改进 RTP 解析，但 60 条/秒的额外消息与 RTP 走不同队列，信令先到会提前放行、后到会让放行迟一帧，且丢一条消息就失效——把一个"帧内可判定"的问题变成了"跨通道一致性"问题。
