@@ -4,6 +4,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstring>
+#include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -979,6 +980,40 @@ bool ConfigCenter::IsReceiverPaddingProbingDisabled() const {
   return disable_receiver_padding_probing_;
 }
 
+namespace {
+
+// Reads an integer environment override. Absent, empty, or unparsable values
+// mean "no override" (0), which keeps MiniRTC's built-in heuristic.
+int ReadTransportOverride(const char* name) {
+  const char* value = std::getenv(name);
+  if (value == nullptr || value[0] == '\0') return 0;
+  char* end = nullptr;
+  const long parsed = std::strtol(value, &end, 10);
+  if (end == value) return 0;
+  if (parsed > 2'000'000'000L) return 2'000'000'000;
+  if (parsed < 0) return 0;
+  return static_cast<int>(parsed);
+}
+
+}  // namespace
+
+void ConfigCenter::ApplyTransportTuning(MiniRtcParams* params) const {
+  if (params == nullptr) return;
+  params->keyframe_interval_frames =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_KEYFRAME_INTERVAL");
+  params->nack_max_retries =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_NACK_MAX_RETRIES");
+  params->frame_assembly_timeout_ms =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_FRAME_ASSEMBLY_TIMEOUT_MS");
+  params->soft_recovery_deadline_ms =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_SOFT_RECOVERY_DEADLINE_MS");
+  params->hard_recovery_deadline_ms =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_HARD_RECOVERY_DEADLINE_MS");
+  params->pacer_burst_interval_ms =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_PACER_BURST_INTERVAL_MS");
+  params->pacer_queue_time_limit_ms =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_PACER_QUEUE_TIME_LIMIT_MS");
+}
 bool ConfigCenter::IsForceRelay() const {
   return turn_mode_ == TURN_MODE::FORCE_UDP || turn_mode_ == TURN_MODE::FORCE_TCP;
 }

@@ -123,6 +123,11 @@ class ConfigCenter {
   };
   std::vector<StartingBitrateCorrection> TakeInvalidStartingBitrates();
   bool IsReceiverPaddingProbingDisabled() const;
+  // Fills the optional transport-latency overrides from CROSSDESK_TRANSPORT_*
+  // environment variables. Zero (the default for every knob) keeps MiniRTC's
+  // built-in heuristic, so an unset environment changes nothing. The knobs are
+  // deliberately not persisted: they exist for A/B measurement of a live build.
+  void ApplyTransportTuning(MiniRtcParams* params) const;
   bool IsForceRelay() const;
   bool IsEnableSrtp() const;
   std::string GetSignalServerHost() const;

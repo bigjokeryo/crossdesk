@@ -1,0 +1,374 @@
+# GameViewer 视频流技术接入 CrossDesk 实施路线
+
+本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
+
+> **本版（v6，2026-12 第五轮复核后）变更摘要**
+> 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
+> 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
+> 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
+> 4. **S3 降级 OpenH264 LTR**：上游 openh264 在 `SCREEN_CONTENT_REAL_TIME` 下强制关闭 LTR，需 fork wels（= GameViewer 的做法），成本远超"兜底"。
+> 5. **优先级重排为 P0-P3 三轨**，保留全部既定范围（视频清晰度/延迟、安卓叠加层、手柄、光标、DPI 等），仅调整批次。
+> 6. **第三轮（v3，系统负载核算）**：新增的负载项逐条核实——"输出帧率跟随输入"与"日志轮转上限"其实已实现（撤销）；"H264 SPS/PPS tracker"的省 CPU 论证不成立，改判为 S1 的能力件；"软解钳制"改做法（openh264 无 lowres）；负载项独立为 **P4/S7** 轨。
+> 7. **第四轮（v4 → v5，GameViewer 侧证据复核）**：`frame_is_keyframe`/`enable_intra_refresh`/RFI 三处字符串在 streamer.dll 中 0 命中（RFI 的 18 次是 `allOrFirstTier` 等大小写误配）——**GameViewer 并没有 NVENC intra-refresh 路径**，其丢包恢复全在 fork-wels LTR（`WelsBuildRefListScreen`/`bIsSceneLTR`/`uLTRSentNum`）；S3 选 intra-refresh 是 CrossDesk 依据 MiniRTC 现成旋钮（`NvEncoderCLIOptions.h:706`）的**等效推导**而非移植，已在 §2/§4.2 标注证据来源与归因预案；E6 `toolbar_*` 键数 108 → **149**（distinct 重测）。
+> 8. **第五轮（v5 → v6，硬件路径恢复能力补查）**：`enableLTR`/`enableIntraRefresh`/`NvEncLTR` 在 `streamer.dll` 同样 0 命中，而 `ForceIntraFrame`/`IDR_INTERVAL`/`uiIntraPeriod` 在场 —— GameViewer 的**硬件路径既无 LTR 也无 intra-refresh**，丢包恢复只有"按需 IDR + 动态改 IDR 周期"。故 S3 无参考实现、属首创，加 **1-3 天 spike gate**；同时修正 S2 的交付目标与 S3 的验收门槛（原"卡顿 P95 ≤300 ms"错挂在 S2）。
+
+## 1. 结论摘要
+
+- **GameViewer 的视频栈 = 深度定制的 libwebrtc fork**（`media/`、`modules/`、`pc/`、`p2p/` 上游目录结构 + 私有补丁文件），双端角色（`ControlledSession` 推流 / `ControllerSession` 拉流）编在同一个 dll 里，对外只有 2 个 C 导出（`ExchangeControlledInterface` ord2、`ExchangeControllerInterface` ord3，返回 `.data` 全局单例句柄）。
+- **CrossDesk/MiniRTC 已覆盖 GameViewer 能力面的 ~60%**：KCP 可靠数据通道（`ikcp`）、GoogCC 主链（`delay_based_bwe`/`trendline_estimator`/`loss_based_bwe_v2`/`probe_*`/`alr_detector`）、OpenFEC RS 编码（`fec/`）、pacer 侧 FEC/RTX 预算记账、NvEnc D3D11 输入（`NvEncoderD3D11`）、D3D11VA 解码 + 解码纹理输出（`MiniRtcNativeVideoFrameD3D11DecodedNv12=6`）、`MaintainResolution` 降级偏好、`ScreenContent` 内容类型、punch 直连——全部已存在。
+- **建议走"补丁移植进 MiniRTC"（路线 B），不要链接 `streamer.dll`（路线 A）**：`streamer.dll` 闭源且捆绑 UU 后端（WSS 信令、房间 token、`GeoIpContext`、`RemoteGuardContext`），与 GPL-3.0-only 的 CrossDesk 存在分发兼容风险，且单例句柄 ABI 无 PDB、随版本漂移。
+- **差距收敛为 4 个传输点 + 1 个首帧点**（按对感知延迟/清晰度的影响排序）：① **同步点契约**（`is_keyframe` 只认 IDR，无法接受 intra-refresh/LTR 恢复帧）；② **丢包恢复尾延迟**（`hard_deadline ≥ 350 ms` + 等 IDR 回传 ~0.1-0.3 s，两段相加构成一次丢包的端到端代价）；③ **关键帧尖峰**（`key_frame_interval_=3000` 全靠按需 IDR）；④ **GoogCC 突发感知**（`link_pressure_detector`/`aimd_burst_size_control` 缺失）；⑤ 首帧加速。
+- **传输之外的体验残差**（端侧工程，与传输线可并行）：采集→编码零拷贝链路核对、硬件光标、虚拟显示 DPI 档位、GPU 型号策略表；**手柄输入走 ViGEmBus 用户态客户端**——GameViewer 发布包自带 `bin/drivers/ViGEmBus/{sys,inf,cat}`，证明其手柄模拟用的正是与 Sunshine 相同的开源 ViGEmBus 驱动，无需自研 `uuycinput.sys` 类内核驱动即可达标。音频明确不做。
+
+## 2. 证据对照表（MiniRTC 现状 vs GameViewer）
+
+| 能力 | GameViewer 证据（streamer.dll 内嵌路径/参数） | MiniRTC 现状（crossdesk 源码路径） | 差距 |
+| --- | --- | --- | --- |
+| KCP 控制/数据通道 | `media/sctp/dckcp_transport.cc`、`dckcp_fec_generator/receiver.cc`、`kcp mss=`、`mix_kcp`、`kcp_sn_bitmask` | `src/transport/channel/data_channel_send.h:59`（`ikcpcb* kcp_`）、`SendReliableData` | 基本对齐；MiniRTC 走 RTP 封装 KCP，GameViewer 走 SCTP-over-KCP 混合 |
+| QUIC DataChannel | `pc/quic_data_channel.cc`、`quic_client_connection.cc`、`quic_enabled=` | 无 | 可选，后置 |
+| GoogCC 拥塞控制 | `goog_cc/`：`link_pressure_detector.cc`、`pearson_pressure_channel.cc`、`aimd_burst_size_control.cc`、`burst_group_tracker.cc`、`loss_observation_band.cc`、`unified_aimd_rate_control.cc` | `src/qos/`：`delay_based_bwe.cc`、`trendline_estimator.cc`、`loss_based_bwe_v2.cc`、`probe_controller.cc`、`alr_detector.cc`、`inter_arrival_delta.cc`、`aimd_rate_control.cc` | 缺突发/压力子模块（见 §4.3 S5） |
+| RS-FEC 发送 | `rtp_rtcp/source/rsfec_sender.cc`、`rsfec_receiver.cc`、`fec_debt_bytes`、`fec_refunded_bytes`、`fec_reservations`、`fec_suppress_video_ratio`、`fec_suppress_window_ms` | `src/fec/fec_encoder.cpp`（OpenFEC `rs_small`）、`fec_adaptation_controller.h`（`FecDecision::kHealthy/kLoss/kCongested`）、**`src/transport/paced_sender/paced_sender.h:83-141` 已有 FEC 双预算 + 150 ms 老化** | **已对齐**（详见 §4.3 撤销说明）；残差：抑制触发源为 RTCP 丢包率而非 pacer overuse |
+| RTX 重传预算 | `rtx_reservations`、`rtx_forced/early/late_admitted_bytes`、`rtx_rejected_keyframe_bytes` | `src/transport/rtx_ssrc_mapping.h`、`qos/nack_requester.cc`、`paced_sender.h` 的 `rtx_admission_budget_`/`rtx_send_budget_`/`deferred_rtx_`/`RtxDropStats`（10 类原因） | **已对齐** |
+| 丢包恢复时限 | playout-delay RTP 扩展 + `render_delay_ms`（另一套机制） | 接收端**无 jitter buffer**；`src/qos/video_recovery_timing.h:38-57` soft/hard 截止 + `rtp_video_receiver.cpp:1296-1356` 超时放弃并等 IDR | **机制不同**：MiniRTC 的等效延迟源是帧装配队头阻塞，见 §4.2 S2 |
+| 帧同步点判定 | `WebRTC-SpsPpsIdrIsH264Keyframe` field-trial + `frame_type=`/`idr_pic_id is invalid`/`nal_type < 32` 断言 + LTR `feedback_type`/`uiIdrPicId` marking/recovery（第四轮复核：`frame_is_keyframe`、RFI 均 0 命中，原引用作废；第五轮补认：其"非 IDR 同步点可解除等待"这一行为**无法**从字符串层证明，MiniRTC 的契约须自定，不是移植） | `rtp_video_receiver.cpp:40-60` `IsH264KeyFrame()` **仅认 NAL type 5**；`:1344` 放弃后置 `awaiting_keyframe_`，`:1259-1268` 丢弃其后所有完整 delta，`:1269-1271` 只接受 IDR 解除 | **契约过窄**：intra-refresh / LTR 恢复帧无法解除等待，见 §4.2 S1（S1-B 为自定契约） |
+| OpenH264 LTR | 魔改 wels：`WelsBuildRefListScreen`、`bIsSceneLTR`、`ENCODER_OPTION_LTR`、`iLtrMarkPeriod`、`Receive LTR marking feedback / recovery request` | `src/media/video/encode/openh264/openh264_encoder.h:65`（仅 `ForceIdr()`、`key_frame_interval_=3000`） | **缺失且成本高**：上游 wels 在 `SCREEN_CONTENT_REAL_TIME` 下强制关 LTR，需 fork（见 §4.2 S3） |
+| NvEnc D3D11 编码 | `encoder::NvEncD3D11Encoder`、`SetProcessGPUSchedulingPriority` | `src/media/video/encode/nvcodec/nvidia_video_encoder.h:139`（`NvEncoderD3D11*`）、`MiniRtcNativeVideoFrameD3D11Nv12=5` | 对齐；GPU 调度优先级可补 |
+| NvEnc intra-refresh / LTR | **无 intra-refresh 证据**（`enable_intra_refresh`/`intra_refresh`/`intraRefresh` 全 0 命中，第四轮复核）；NVENC 侧仅 `NvOptimusEnablement`/`GetHwSchStatus`，`enableLTR`/`NvEncLTR` 亦 0 命中（第五轮）——硬件路径**无任何渐变恢复手段**，只有按需 IDR（`ForceIntraFrame` 1、`IDR_INTERVAL` 3、`uiIntraPeriod` 9）；LTR 只在 wels 软件分支 | `src/media/nvcodec/NvEncoderCLIOptions.h:696-706/742-746/837-844` 暴露 `enableLTR`/`enableIntraRefresh`/`intraRefreshPeriod`/`intraRefreshCnt` | **能力在、未接线**；S3 选 intra-refresh 是依据 MiniRTC 现成旋钮的等效实现，非移植 GameViewer 做法（见 §4.2 S3 归因说明） |
+| QSV / AMF / oneVPL | `QSVD3D11Encoder`、`AMFD3D11Encoder`、`OneVplD3D11VideoDecoder` | `encode/wmf`（Media Foundation ≈ AMF 等价）、无 oneVPL | 低优先（Intel 机器覆盖） |
+| D3D11/NVDEC 解码纹理 | `decoder::D3D11H264/H265Decoder`、`D3D11NvDecVideoDecoder`（`CopyCudaResToPlanarTexture`）、`D3D11FrameQueue`、`AmfD3D11CopyTexturePool` | `decode/wmf/d3d11_video_decoder.h`、`decode/nvcodec/nvidia_video_decoder.h`（`CUdevice`）、`D3D11DecodedNv12=6` | 对齐 |
+| 关键帧去抖 | `not requesting refresh frame because of recently incoming frame / idle repeat` | `MiniRtcRequestVideoKeyFrame`（头文件注释"callers must rate-limit"）、`qos/video_recovery_timing.h:42-49` `SoftFirConfirmationDelayMs` | 去抖在应用层，可下沉 |
+| 虚拟显示 | 自研 `GameViewerIddDriver.sys`、`super_screen` ini（2560x1600/DPI） | `apps/desktop/src/platform/windows/virtual_display/usbmmidd_*`（IddSampleDriver） | 功能等价，驱动不同 |
+| 内核输入/音频 | `uuycinput.sys`（multi_mouse/pen）、`nevaudio.sys`、**`bin/drivers/ViGEmBus/ViGEmBus.sys`**（游戏手柄） | `platform/windows/input/windows_input_injector.cpp`（`SendInput`/`SendInputOnUserDesktop`），无手柄 | 键鼠 SendInput 够用；**手柄缺 XInput 虚拟设备 → 引入 ViGEmBus（同 Sunshine）**；音频不做 |
+| 首帧加速 | `NativeUdpPreflightService::ExecutePreflight`、`wrapping_async_dns_resolver`、`StreamerCodecDetector.exe` + `config/streamer/*_capability_cache.json` | `src/ice/punch_*`、`signal_server_address.h`；无 preflight/能力缓存 | **缺失**：连接建立与 codec 协商耗时 |
+| 编解码策略引擎 | `streamer-config.json`（按显卡正则禁用 H265、按机型限解码） | `web_video_limits.cpp`、`resolution_adapter/` | 部分对齐；缺远端硬件黑名单下发 |
+
+## 3. 为什么不走"直接链接 streamer.dll"
+
+已用 Ghidra（`-noanalysis` 导入 + `DecompileAt a2a6f0 a2a780`）+ capstone 双重验证的 ABI：
+
+```c
+void* ExchangeControlledInterface(const void* cfg /* rcx, 0x88 B */);  // ord2, RVA 0xa2a780
+void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, RVA 0xa2a6f0
+// 返回进程级全局单例句柄（RVA 0x12e5dd0 / 0x12e5e90，field0 = .text 函数表 0xa2d880 / 0xa2ce20）
+// 工厂内部 FUN_180d16c90/d162d0：config 逐 qword 拷贝 -> 0x110 B 会话对象 ->
+//   [obj+0x100] 实现指针、[obj+0x108] shared_ptr 原子计数；空实现打日志(行号 37/39)
+```
+
+否决理由：
+
+1. **许可**：CrossDesk 为 GPL-3.0-only（`xmake.lua:3`），MiniRTC 为 LGPL-3.0；`streamer.dll` 闭源 EULA，链接进 GPL 二进制有分发冲突风险。
+2. **后端捆绑**：`signal::ControllerSignalConnection::Login()`、`GeoIpContext`、`RemoteGuardContext`、http `HttpRequest` 都在 dll 内部连 UU 服务器，无法离线复用视频管线。
+3. **ABI 脆弱**：无 PDB 发布，单例句柄语义（重复调用覆盖 config）+ 手工函数表槽位靠逆推，随 GameViewer 升级漂移。
+4. **体积**：20 MB 静态 libwebrtc 全家桶与 MiniRTC 的"轻量"定位（自研 `src/` 约 5k 行量级）不符。
+
+路线 A 唯一场景：需要与 UU 云设备**互操作**（连同一房间）时才考虑。
+
+## 4. 优先级与实施路线
+
+### 4.0 三条主线与批次总览
+
+传输改动只进 `deps/submodules/minirtc`（独立仓库 `kunkundi/minirtc`，LGPL，可上游），crossdesk 主仓跟进 `MiniRtcParams`/回调扩展与端侧模块；每阶段独立可验证、可回退。**音频不做**；输入维持 `SendInput`，仅手柄走 ViGEmBus 用户态客户端（同 Sunshine）。
+
+| 批次 | 阶段 | 主题 | 周期 | 前置 | 交付目标 |
+| --- | --- | --- | --- | --- | --- |
+| **P0** | S0 | 尺子与参数化 | 3-5 天 | — | 分段 P50/P95 基线 + 全部延迟常量可配 |
+| **P0** | E1 | 采集→编码零拷贝核对 | 0.5-1 周 | 与 S0 并行 | `capture→encode_submit` ↓ |
+| **P1** | S1 | 帧同步点契约 | 1 周 | S0 | 非 IDR 恢复帧可解除等待 |
+| **P1** | S2 | 丢包恢复尾延迟 | 1-2 周 | S1 | 等放弃段 P95 ≤ 200 ms、弱网 IDR ≤ 1/s（端到端 300 ms 由 S3 收口） |
+| **P1** | S3 | 关键帧尖峰治理 | 1-3 天 spike + 1.5-2 周 | S1 | 卡顿 P95 ≤ 300 ms、IDR 尖峰 ↓50%、码率方差 ≤S1 末期 60% |
+| **P2** | S4 | 屏幕内容编码调参 | 数天 | S0 | 文本清晰度持平、码率 ↓ |
+| **P2** | S5 | GoogCC 突发感知 | 2-3 周 | S0 | 弱网分辨率保持率 ↑ |
+| **P3** | E2 | 硬件光标 | ≤1 周 | — | 光标跟手、无撕裂 |
+| **P3** | E4 | ViGEmBus 手柄 | 1-2 周 | — | XInput 游戏识别虚拟手柄 |
+| **P3** | E3 | 虚拟显示 DPI 档位 | ≤1 周 | — | 对齐 GameViewer 档位矩阵 |
+| **P3** | E6 | 安卓叠加层 UI | 1-2 周 | — | 工具栏/悬浮键语义对齐 |
+| **P3** | S6/E5 | 首帧加速 + GPU 策略表 | 1.5-2.5 周 | S0 | 首帧时间 ↓、H265 误用 ↓ |
+| **P4** | S7 | 资源占用与挂机负载 | 1-1.5 周 | S0 | 被控端 CPU/显存占用 ↓、软解不 OOM |
+
+**排序依据**
+
+- **P0 不可跳过**：S0 之前没有延迟类可调参数（`minirtc.h:528-609` 的 `MiniRtcParams` 只有 codec/hw/turn/degradation/content_type/frame_rate/bitrate），任何 A/B 都要改码重编，等于盲试。
+- **P1 内部严格串行**：S1 是 S2 和 S3 的共同前置。S2 要压缩"放弃等待"，S3 要引入"非 IDR 恢复帧"——两者都直接改写 S1 定义的那条契约。若按旧方案先做 S2 再做 S3，S2 验收通过的东西会被 S3 推翻一次。
+- **P2 与 P1 可交叠**：S4 是纯参数、S5 是纯新增模块，都只依赖 S0 的尺子，不依赖契约改动，可由另一人或插空做。
+- **P3 完全独立**：E 线不进 minirtc，不受上游合入节奏影响，从第 1 周即可并行；批次内顺序可按人力互换（推荐 E2→E4→E3→E6，理由见各节）。
+- **P4 是运营成本轨，不抢延迟主线档期**：S7 服务"长时间挂机 / 低配控制端"，只改策略阈值与线程、内存参数，不与 S1-S3 的契约耦合；排在 S0 之后，P1 期间由第二人力插空做。
+
+### 4.1 P0 地基
+
+#### S0 尺子与参数化（3-5 天，一切 A/B 的前提）
+
+- 发送侧补 `capture → encode_submit → encode_done → pacer_exit` 三段打点，复用 `apps/desktop/src/gui/rendering/video_latency.h` 的 `VideoLatencyStats` 直方图结构（接收/渲染侧 `received→accepted→committed→gpu_completed→presented` 五段 + `pending_at_commit`/`drawable_wait_ms` 已存在，`ice_transport_controller.cpp:1646-1671` 已有 `delay_avg_ms/delay_p95_ms/encode_queue_drop_percent/pacer_reject_percent` 聚合——不是从零建）。
+- **把硬编码常量搬进 `MiniRtcParams`/INI**，至少六组：
+  - 装配截止：`soft` 系数 `(2, +30)` 与 `clamp(…, 100, 500)`、`hard` 系数 `(5, +80)` 与 `clamp(…, 350, 1000)`（`src/qos/video_recovery_timing.h:38-57`）、`kMaxFrameAssemblyMs=1500`（`rtp_video_receiver.cpp:38`）；
+  - 同步点策略：是否接受非 IDR 恢复帧、刷新周期（S1 引入）；
+  - pacer：`SetSendBurstInterval(relay ? 5 : 40)`（`ice_transport_controller.cpp:202-203`，重复于 `:2603-2604`）、`kDesktopPacerQueueLimitMs=100`（`:36`）、关键帧抢占（`paced_sender.cpp:12-24` 已设 `keyframe_flushing=true`）；
+  - 编码：`key_frame_interval_=3000`、`iMinQp/iMaxQp`、AQ/complexity（`openh264_encoder.cpp:86-131`）；
+  - NACK 重试表长度（S2 引入）；
+  - 解码积压 `kMaxDecodeBacklog=2`（`ice_transport_controller.cpp:45`）。
+- 顺带验证免费猜想：直连 burst 40→5-10 ms，看 `delay_p95_ms` 与 IDR 大帧能否单帧发完。注意此参数不影响总发送时间，只改变排队形状，主要收益在**缩短与关键帧抢占并发的排队延迟**。
+- 口径：P50/P95 分段表 + 弱网（`netem` 100 ms/2%/抖动）三件套（见 §5），作为后续每阶段的唯一对照。
+- **落地状态（S0-A 参数化，已完成）**：新增 `src/api/transport_tuning.h` 的 `minirtc::TransportTuning`（七字段，全 0 = 保留内置启发式），经 `MiniRtcParams.transport_tuning` → `PeerConnectionParams` → `ConnectionInfo` → `IceTransport::SetLocalCapabilities` → `IceTransportController` → `VideoChannelReceive`/`RtpVideoReceiver` 全链路下发；`NackRequester::SetMaxRetries` 单独下发。同时支持 `[transport]` INI 段同名键与桌面端 `CROSSDESK_TRANSPORT_*` 环境变量（`ConfigCenter::ApplyTransportTuning`，不持久化）。已接入的七个旋钮：`keyframe_interval_frames`、`nack_max_retries`、`frame_assembly_timeout_ms`、`soft_recovery_deadline_ms`、`hard_recovery_deadline_ms`、`pacer_burst_interval_ms`、`pacer_queue_time_limit_ms`。soft/hard 在应用处强制 `hard >= soft`；默认值路径与改动前逐字节等价，可安全合入。
+
+#### E1 采集→编码 D3D11 零拷贝链路核对（0.5-1 周，先审计后改）
+
+- 现状：MiniRTC 输入侧已有 `MiniRtcNativeVideoFrameD3D11Nv12=5`（`ID3D11Texture2D` + `IDXGIResource::GetSharedHandle`），GameViewer 用 `[DxgiExternalFrame] adopt shared texture` 同类路径。
+- 核对 `apps/desktop/src/screen_capturer/captured_nv12_frame.*` 与 `platform/windows/screen_capturer/screen_capturer_dxgi.cpp`：DXGI duplication `AcquireNextFrame` 产出的 texture 是否直接以 shared handle 交给 `NvEncoderD3D11`，中途有没有 CPU NV12 落地（`copy_to_nv12`）。
+- 若有落地：补 D3D11 纹理直通（`MiniRtcSendVideoFrame` 的 native descriptor），省 1080p60 每帧 3-8 ms memcpy 与一次内存带宽争用。
+- 同批顺手项（见 S7）：`nvcodec` 初始化后调 NVAPI `SetProcessGPUSchedulingPriority` + exe manifest 补 `NvOptimusEnablement`/`AmdPowerXpressRequestHighPerformance` 全局，防笔记本集显饿死编码队列。
+- 与 S0 的耦合：E1 的验收正好是 S0 里 `capture→encode_submit` 那一段，所以两者并行做最省事。
+
+### 4.2 P1 延迟主线（严格串行）
+
+#### S1 帧同步点契约（1 周，S2/S3 的共同前置）
+
+**为什么这是 P1 的第一项**：当前接收端只有一种"重新同步"的办法——等到一个完整的、NAL type 5 的 IDR：
+
+- `rtp_video_receiver.cpp:40-60` `IsH264KeyFrame()` 只检查 `(nal[0] & 0x1f) == 5`；
+- `:1296-1297` 帧龄超 1500 ms 或 `recovery_age > hard_deadline` → `recovery_timed_out`；
+- `:1344` 置 `awaiting_keyframe_ = true`，`:1374` 立即 `SendKeyFrameRequest()`；
+- `:1259-1268` 期间**主动丢弃**所有已完整 delta（注释：保留 IDR 头的修复机会）；
+- `:1269-1271` 只有 `is_keyframe` 能解除等待。
+
+这条契约本身是对的（宁可停也不喂断链的 P 帧），但它是 S3 的硬阻塞：**intra-refresh 与 LTR 恢复帧都是 P 帧**，永远拿不到 NAL 5。若直接上 S3 并把 `key_frame_interval_` 降到"纯兜底"，一次丢包会冻结到下一次周期性 IDR（3000 帧 ≈ 50 s @60fps）——这是必须提前拆掉的雷。
+
+- 实施（按改动量递增，建议 A 先落地、B 随后）：
+  - **A. 短 GOP 作同步锚（必做）**：`key_frame_interval_` 由 3000 帧改为 2-5 s 对应的帧数，使任何情况下冻结上界可控。代价是每个 GOP 一个中等尖峰，需 S3 一起摊薄。
+  - **B. 接受非 IDR 同步点（S3 的真正前置）**：新增"refresh 完成帧"判定——编码端把刷新周期/位置（intra-refresh 的 `intraRefreshPeriod/Cnt`，或 LTR 的 marking 序号）通过 SDP 或应用层信令下发给接收端，`:1269-1271` 的放行条件从 `is_keyframe` 泛化为 `is_keyframe || is_sync_point`。
+  - **C. LTR marking 反馈（可选）**：`ENCODER_LTR_MARKING_FEEDBACK` 自带"可作恢复参考"语义，最优雅但依赖 S3 的编码侧改造，不单独做。
+- 兼容性：Web 客户端走 libdatachannel + 浏览器 jitter buffer，同步点语义由编码侧决定、对浏览器不新增要求；但 SDP 新增属性和应用层信令需走 `libs/wire` 版本兼容（旧客户端忽略即可）。
+- 验收：注入单包丢失后，`awaiting_keyframe_` 持续时长直方图（新增打点）不再出现 >2 s 的样本（S1-A 短 GOP 保证上界）；端到端"恢复时长 P95 ≤ 500 ms"作为 P1 批次（S1+S2+S3）完成后的整体验收项，不在本节单独卡（S2 前 hard 下限 350 ms 使 500 ms 处于边界）。
+
+#### S2 丢包恢复尾延迟（1-2 周，收益最直接）
+
+**先修正上一版的判断**：上一版曾建议"让完整的后续帧超车"。核对 `Process()` 全流程后该方案不成立，原因已写在 S1：放弃后接收端主动丢弃 delta，正是因为它们无法解码；超车的实际效果是把断链 P 帧喂给解码器（花屏直到下次刷新）、并让 `:1259-1268` 的防御逻辑永不生效、打乱 `:1345-1350` 的 `nack_->ClearUpTo()` 语义。**本版撤回该方案，不作为任何阶段的实施项。**
+
+真实的尾延迟构成是两段相加：
+
+| 段 | 量级 | 由什么决定 | 归属 |
+| --- | --- | --- | --- |
+| 等放弃 | ≥ 350 ms（`clamp(5*RTT+80, 350, 1000)`） | `hard_deadline` | 本节 |
+| 等 IDR 回来 | ~0.1-0.3 s（1080p 屏幕内容 IDR 约 100-300 KB，8 Mbps 链路上光传输即需此时长）+ 1 个 RTT | 按需 FIR + IDR 体积 | S3 摊薄、S1 缩短 |
+
+注意 `soft_deadline`（`clamp(2*RTT+30, 100, 500)`）**不让任何帧出队**：`:1299-1312` 里它只做"升级 NACK 强度"与"soft+确认窗口后发 soft FIR"两件事。因此上一版 line 71 只调 soft 的公式拿不到 P95 收益——旋钮在 hard。
+
+- 实施：
+  1. **hard 与 NACK 重试表成对下调**。`:52-55` 的注释说明 hard 的 `5×RTT` 正是照 `0x/1x/2x/4x` 重试表留出的"最后一次 RTX 返程"窗口，所以两者必须联动：重试表压到 `0x/1x/2x` 时，`hard = clamp(3*RTT + 40, 150, 600)`（RTT 40 ms → 160 ms；RTT 100 ms → 340 ms）。**单改 hard 不改重试表必然放大 IDR 率**（就是 §6 风险描述的风暴）。
+  2. **按路径分段而非全局一刀切**：LAN/低 RTT 用 3 次表；高 RTT（>150 ms）或高丢包（>5%）路径保留 4 次表——`NackRetryRttMultiplier`（`:23-36`）已有 `has_rtt_sample` 分支，按同一套判据扩展即可。
+  3. **软 FIR 前置保留**（`:1306-1312`）：它把第二段的起点提前一个确认窗口，是纯收益，不要动。
+  4. hard 下限从 350 ms 下调后，必须复核"放弃时刻 ≥ 最后一次 RTX 预计返程"这一不变量，否则等于把延迟换 IDR。
+- 验收（P1 整体验收在 S1+S2+S3 全部完成后；本节只验过程指标）：等放弃段（`awaiting_keyframe_` 置位时刻 - 丢包时刻）P95 ≤ 200 ms、弱网每秒 IDR ≤ 1 次；端到端"单次卡顿 P95 ≤ 300 ms"须待 S3 intra-refresh 摊薄第二段（等 IDR 0.1-0.3 s）后才成立，不在本节单独卡。
+
+#### S3 关键帧尖峰治理：NVENC intra-refresh 先行（1-3 天 spike + 1.5-2 周，依赖 S1）
+
+- **证据来源标注（第四轮）**：GameViewer 自身没有 NVENC intra-refresh 证据（`enable_intra_refresh`/`intra_refresh`/`intraRefresh` 在 `streamer.dll` 全 0 命中；其 LTR 只在软件分支（`WelsBuildRefListScreen`/`bIsSceneLTR`/`uLTRSentNum`，正是本文列为"暂缓"的路线），硬件路径没有任何渐变恢复手段（见下条第五轮补认）。本阶段选 intra-refresh 是 CrossDesk 基于 MiniRTC 现成旋钮（`NvEncoderCLIOptions.h:696-706/742-746/837-844` 已暴露 `enableIntraRefresh`/`intraRefreshPeriod`/`intraRefreshCnt`，而 NVENC 是远程控制主流编码路径）的**等效推导**，不是移植 GameViewer 做法。归因预案：若 S3 验收不达预期（intra-refresh 与 `ULTRA_LOW_LATENCY` 组合受限、刷新期码率抬升），应回到 GameViewer 实证过的 wels LTR 路线做对照实验，而不是怀疑"借鉴对象没做过"。
+- **第五轮补认（无参考实现 → 加 spike gate）**：`enableLTR`/`enableIntraRefresh`/`NvEncLTR` 在 `streamer.dll` 全文 **0 命中**，而 `ForceIntraFrame` 1、`IDR_INTERVAL` 3、`uiIntraPeriod` 9 在场 —— GameViewer 的硬件路径**既无 LTR、也无 intra-refresh**，丢包恢复只有"按需 IDR + 动态改 IDR 周期"。结论有两面：① S3 要治的尖峰在对方硬件路径上同样存在且未解，需求成立；② S3 在本项目是**首创**而非补齐，不能按普通"接线"估工。**排期前先做 1-3 天 spike**：目标驱动 + `NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY` + H.264 单 slice，验证 `enableIntraRefresh` 是否真生效、刷新期瞬时码率抬升幅度、与 `MaintainResolution` 是否冲突。spike 不通过则**降级为"S1-A 短 GOP + 接受 IDR"并结案**，不要滑向 fork wels（3-4 周 + 自维护 xmake 构建）。
+- 修正上一版：NVENC 侧 `enableLTR`/`enableIntraRefresh`/`intraRefreshPeriod`/`intraRefreshCnt` 在 `src/media/nvcodec/NvEncoderCLIOptions.h:696-706/742-746/837-844` 已暴露，且 NVENC 是远程控制主流路径 → **NVENC intra-refresh 是主路径**（滑动窗口刷新，无整帧 IDR 尖峰）。
+- 实施：
+  - `enableIntraRefresh=1` + `intraRefreshPeriod≈2*帧率`、`intraRefreshCnt≈周期/步长`；与 S1-B 的"同步点下发"配对，接收端据此认定刷新完成帧。
+  - 保留 S1-A 的短 GOP 作为**兜底锚**，不追求"零 IDR"。
+  - 目标：把单次丢包的第二段代价（等 IDR）从 0.1-0.3 s 压到 1 个刷新周期内、且不产生码率尖峰。
+- **OpenH264 LTR 从"兜底路径"降级为"远期/不做"**：上游 openh264 在 `iUsageType == SCREEN_CONTENT_REAL_TIME && !bIsLosslessLink` 时强制把 `bEnableLongTermReference` 置 false（`codec/encoder/plus/src/welsEncoderExt.cpp` 的 `WelsEncoderApplyLTR` 路径上游前置判断；参见 chromium 的 [openh264 同步 diff](https://chromium.googlesource.com/external/github.com/cisco/openh264/+/147c9052b86a7c40d5d0ff32486e40e0742e0da4%5e%21#3)），而 MiniRTC 正是 `SCREEN_CONTENT_REAL_TIME`（`openh264_encoder.cpp:86-89`）。要做必须 fork wels（**GameViewer 的 `WelsBuildRefListScreen`/`bIsSceneLTR` 就是这条路的证据**），而 openh264 是 xmake 预编译包（`xmake.lua:103`，2.6.0），fork 意味着自维护构建。除非出现"必须支持软编低延迟"的明确需求，否则不做。
+- 验收：弱网下 **on-demand IDR（FIR/PLI 触发）次数相对 S1 末期基线 ↓≥50%**（注意不是相对 S0：S1-A 短 GOP 使周期性 IDR 本身增加约 10×，尖峰总量对比 S0 会失真）、**码率方差（弱网 10 s 滑动窗口）≤ S1 末期 60%**、**"pacer 队列 > 100 ms"样本占比 ↓≥50%**；S2 的"每秒 IDR ≤1 次"约束不回归；P1 批次端到端目标（§5 三件套：卡顿 P95 ≤ 300 ms、恢复 P95 ≤ 500 ms）在此闭环。
+
+### 4.3 P2 清晰度与带宽主线（与 P1 交叠，只依赖 S0）
+
+清晰度 = 码率预算 × 编码效率 × 码率分配稳定性。三者分别由 S5（稳定性）、S4（效率）、E5（避免 H265 误用）覆盖。
+
+#### S4 屏幕内容编码调参（数天，低成本高感知）
+
+- 纯参数 A/B：`iMinQp=18`（`openh264_encoder.cpp:115`，文本场景 18 偏低，试 22-26 省码率换稳定清晰度）、屏幕内容主动关 AQ（`bEnableAdaptiveQuant=false`，`:98-99`，对齐上游 `SCREEN_CONTENT_REAL_TIME` 行为，需验证对文字锐度是否净损失）、`LOW/MEDIUM_COMPLEXITY` 切换（`:101-105`）、NVENC `enableAQ=single_pass?0:1` + `aqStrength=8`（`nvidia_video_encoder.cpp:182-185`）。
+- 依赖 S0 的参数化入口与分段口径，否则只能改码重编盲试。
+
+#### S7 资源占用与挂机负载（独立轨 P4，1-1.5 周，S0 后可插空）
+
+> 位置说明：本节暂驻在 §4.3 之后，便于与其他 GameViewer 端侧证据对照；排期上属独立 **P4** 轨，不并入 P2 的清晰度主线（它只依赖 S0 的采样器）。
+
+**真缺口（第三轮核实后修正；收益=挂机/CPU/显存占用下降）**
+
+- **软解回退态的等价机制（事实成立，做法要改）**：GameViewer 的 `VideoDecoderSoftwareFallbackWrapper Configure max_render_resolution={}*{}`、`max_decoder_frame_memory_length`、`frame_size_pixels=` 在 MiniRTC 侧确实零命中（`src/` 全量 grep，第三轮复核；第五轮反向确认 `streamer.dll` 内 `max_decoder_frame_memory_length` ×3、`VideoDecoderSoftwareFallbackWrapper` ×1，该钳制在对方媒体栈内确实存在）。但"按渲染分辨率上限降档解码"在 Windows 落不了地：H264 软解回退是 `OpenH264Decoder`（`video_decoder_factory.cpp:140` 与 `:165` 都走 `CreateVideoDecoder(clock, false, …)`），wels 的 `DecodeFrameNoDelay` 没有 lowres 参数，解码成本始终按源分辨率付。真正能省的是两条：**① 帧内存上限**（软解态限制解码帧池 + 丢帧，省显存、防 OOM，不省 CPU）；**② 软解态抬高分辨率阶梯的 floor**（`VideoAdaptationPolicy` 已有带宽/帧健康驱动的降分辨率稳态，软解时应允许直接降到 1280×720 甚至 960×540——由发送端少编码才真省 CPU，并顺带省带宽）。
+- **H264 收端参数集缓存（改判：S1 能力件，不是负载项）**：GameViewer 有 `h264_sps_pps_tracker`/`sps_vui_rewriter`，MiniRTC 只有 H265 侧缓存（`decode/h265_decoder_config.h:29` `std::array<std::vector<uint8_t>,3> parameter_sets_`），H264 收端确无独立 tracker。但"每帧重复解析 SPS/PPS 白烧 CPU"不成立：`decode/openh264/openh264_decoder.cpp:149` 直接 `DecodeFrameNoDelay`，参数集由 wels 内部缓存，MiniRTC 只在输出后读 `sBufInfo` 的宽高（`:157-159`）。它的真实价值是**在不解码的前提下判定"该帧能否作同步点"、感知分辨率变化、给 VUI 改写（rotation/timing）留入口**——即 S1 的前置能力。→ 并入 S1，不单独排期。
+- **进程 GPU 调度优先级（事实成立，归 E1）**：`NvAPI` / `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance` / `SetProcessGPUSchedulingPriority` 在 `src/` 零命中（第三轮复核）。它的语义是"被控端采集/编码不被集显时间片饿死"，与 S1/S2 的延迟旋钮无关，owner 归 E1（§4.2 E1 顺手项），S6 只保留"包进 nvcodec"的收尾，避免三处重复排期。
+- **（撤销）"输出帧率跟随输入"已实现**：`media/video/encode/encoder_input_timing.h:20-56` 的 `EncoderInputCadence::Observe()` 按 ≥1 s 窗口统计真正进入 `Encode()` 的帧率，并以 `max_frame_rate` 为上限重发布；`ice_transport_controller.cpp:1132-1150` 调 `codec->SetInputFrameRate()`，`openh264_encoder.cpp:419-431 SetTargetFrameRate` 落到 `ENCODER_OPTION_FRAME_RATE`。剩下的是副作用而非缺口：`uiIntraPeriod` 按**帧数**计（`openh264_encoder.cpp:112`），fps 由 60 掉到 20 时同一个 120 帧 GOP 的**时间**长度会变成 6 s——S1 的短 GOP 必须按时间换算，不能按帧数写死。
+
+**已实现，仅调参（勿重复造）**
+
+- pacer padding 门控：MiniRTC `paced_sender.cpp:33-54`（构造时 `SetProbingEnabled(!disable_receiver_padding_probing_)`）与 `:316-323`（`GeneratePadding` 在 `disable_receiver_padding_probing_ && !has_local_video_` 时直接返回空）——与 GameViewer `disable_padding_in_non_probe_mode` 语义近似。`disable_receiver_padding_probing` 已在 `MiniRtcParams` 里，S0 要补的是其余 ALR 数值（`alr_budget_ratio/alr_enter/alr_exit/auto_probe_headroom/max_probe_bps/link_cap_reset_probe`）进同一入口做 A/B。
+- 编码线程数（已实现，口径要改）：`openh264_encoder.cpp:121` `iMultipleThreadIdc = min(hardware_concurrency()/2, 8)` 与分辨率无关——32 核机跑 1080p 屏幕内容会占 8 线程，属白烧。桌面场景建议改为按像素数取 `min(clamp(像素数 / 1.5M, 2), 4)`；`iMaxNumRefFrame` 目前未显式设置（wels 默认随 LTR 自动调整），S3 启用 intra-refresh 时再联动核对。
+
+**架构级（借鉴对象记录，暂不排期）**
+
+- 能力探测独立子进程：`StreamerCodecDetector.exe` + `BatchProbeForAdapter`（`win::device`）+ `config/streamer/{encoder,decoder}_codec_capability_cache.json`——NVENC/AMF SDK 加载与适配器枚举移出主进程热路径、结果落盘跨会话复用。S6 做能力缓存时照此形态（主进程内探测 vs 子进程隔离，实测启动耗时后定）。
+- 健康守护进程：`GameViewerHealthd.exe` + `log/Healthd` 独立日志——主进程崩溃自动拉起/上报，远程无人值守场景的运维件，不属本轮。
+- 日志 IO（**原文有误，第三轮已修正**）：CrossDesk 已是 `rotating_file_sink_mt("<dir>/<logger>.log", 5 MB, 3)`（`apps/desktop/src/log/rd_log.cpp:93-94`），上限 20 MB、跨重启复用同一轮转集。GameViewer 的增量只是"加密 + 计数文件"，与负载无关；剩余可选项仅 `flush_on(info)` 的写盘频率（`:109`），交给 S7 的值班策略决定。
+- 控制面微优化：`kcp_sn_bitmask`（dckcp RSFEC 用 SN 位图描述覆盖，头部比 RS 矩阵小）、RRTR（`reached maximum number of stored RRTRs`，少量 RTCP 换精确 RTT）——数据通道 FEC/RTT 反馈的远期项。
+
+#### S5 GoogCC 突发感知（2-3 周，代价最高，放最后）
+
+- `qos/`：新增 `link_pressure_detector`（双阈值滞回）、`pearson_pressure_channel`（延迟-码率相关性）、`aimd_burst_size_control` + `burst_group_tracker`（突发组聚合，防 trendline 误判 overuse）、`loss_observation_band`——目录里确认一个都没有。
+- 顺带（撤销项的残差）：`fec_adaptation_controller` 的 `kCongested` 触发源接入 pacer overuse 信号，对齐 GameViewer 的 `fec_suppress_video_ratio` 语义（当前是 RTCP 丢包率驱动）。
+- 验收：Wi-Fi 突发（游戏流量/下载并存）下 bitrate 估计不下探、`MaintainResolution` 保持率提升。
+
+### 4.4 P3 产品功能线（crossdesk 主仓，第 1 周起可并行）
+
+#### E2 硬件光标（≤1 周，推荐先做——手感收益/成本比最高）
+
+- GameViewer 证据：`hardware_cursor`/`hw_cursor`、`cursor_type`、`MouseCursor@capture`、`DxgiFrameGraphicPreprocessor::DrawPasses`、客户端 `ConnectionCustomCursor`。
+- CrossDesk：`screen_capturer_dxgi.cpp` 已含 `captured_cursor_state.h`；DXGI duplication 支持 `IDXGIOutputDuplication::GetFrameInfo` 的 pointer position/shape metadata。
+- 实施：被控端采集不烧录光标（`DrawPasses` 语义=预处理阶段合成，可关），控制端按 metadata 在 `slint_video_presenter` 上层叠加本地渲染光标（`video_geometry.h` 已有坐标映射）；自定义光标形状走 data channel 消息（`ConnectionCustomCursor` 语义）。
+- 验收：指针移动无采集帧率量化台阶；游戏内光标无撕裂。
+
+#### E4 ViGEmBus 游戏手柄虚拟设备（1-2 周，参考 Sunshine）
+
+- 依据：GameViewer 发布包 `bin/drivers/ViGEmBus/{ViGEmBus.sys,inf,cat}`——与 Sunshine 用同一开源驱动（Nefarius，Xbox 360/One 虚拟手柄），说明 GameViewer 的 XInput 模拟（`XInput9_1_0.dll` 转发）不需要自研内核驱动。
+- 实施（照 Sunshine 的 vigem 客户端模式）：
+  - 引入 `ViGEmClient`（用户态 DLL，随安装包分发 `ViGEmBus.inf/sys/cat`，首次安装 `devcon`/`pnputil` 签名驱动）。
+  - `platform/windows/input/` 新增 `gamepad_injector`：`ViGEmAllocTarget(VIDEM_TARGET_TYPE_XBOX_360|XBOX_ONE)` + `ViGEmTargetState` 增量上报（按钮 bitmask + 左右触发器 + 摇杆），data channel 传结构化手柄状态（wire 层加 `gamepad` 消息类型，`libs/wire` 扩展）。
+  - 控制端枚举本地 XInput（`XInputGetState`）转发；被控端虚拟设备对 DInput/XInput 游戏呈现为真实手柄。
+- 验收：Steam/原生 XInput 游戏识别虚拟手柄；输入 RTT 与键鼠同量级。
+
+#### E3 虚拟显示 DPI/分辨率档位（≤1 周）
+
+- GameViewer：自研 IDD + `config/server/*.ini`（`super_screen`：`width/height/resolution_type/dpi_<w>_<h>` 多档，如 2560x1600@175、3840x2160@300）。
+- CrossDesk：`virtual_display/usbmmidd_*`（usbmmidd_v2 自带于 `resources/windows/usbmmidd_v2`）。
+- 实施：`virtual_display_provisioner` 补分辨率×DPI 组合枚举与 `ChangeDisplaySettingsEx` 设分辨率 + `DisplayConfigSetDeviceInfo(DISPLAYCONFIG_SET_DPI)`（必要时 `DISPLAYCONFIG_SET_DPI_SOURCE=FORCE`）设 DPI（GameViewer 服务端导入表已证实此组合），存 per-device ini 段（照 `dpi_<w>_<h>` 键格式）。
+- 验收：与 GameViewer 相同的分辨率/DPI 矩阵可选。
+
+#### E6 安卓控制端远程叠加层 UI（1-2 周，静态证据已齐，按需裁剪）
+
+- 逆向对象：`uuyc_4.50.0.apk`（28.7 MB）进入远程桌面后的屏幕叠加层——工具栏 + 悬浮虚拟键 + 手势引导。
+- APK 结构事实（已拆包验证）：UI 为 **Jetpack Compose/KMP**（`res/layout/` 空、`assets/composeRes/{app, kmp-keyboard, kmp-widget, plugin-*}/`、`META-INF/androidx.compose.*.version`）；`classes.dex` 9.4 MB + `classes2.dex` 9.2 MB **明文 `dex\n038`**（未加壳）；仅 `assets/39285EFA.dex`（71 KB，密文头）+ `lib39285EFA.so` 是加固辅助壳；视频栈为安卓版 `libstreamer.so`/`libstreamer-jni.so`（同 `nrd-streamer`），输入 `libinputmanager(_jni).so`。
+- **零反编译已拿到的三层证据**：
+  1. **悬浮键 schema**：`assets/vkplan/default_vk_plan.json` = `[{config_info{name,source}, virtual_keys[13]}]`，字段 `type ∈ {single_key, direction_swipehold, directional_mouse_scroll}`、`label/display_name/description`、`icon{position{rel_x,rel_y(0-100 百分比, layout:"global"), radius, visibility}, extra{press_and_lock, press_can_be_dragged, sensitivity}}`。默认方案含 wasd 摇杆（radius 70）、左键/右键（radius 18）、Alt/Ctrl/1-4。
+  2. **工具栏按钮清单**：`assets/composeRes/app/drawable/ic_toolbar_*` 命名即语义——`exit_remote/display/keyboard/mouse/floatwindow/into_floatwindow/fullscreen/hide_toolbar/more/lock/lock_desktop/auto_lock/auto_unlock/annotation/microphone_enable|disable/audio_on|off/gamepad/gesture_guide/switch_channel/view_only/rotation/desktop/mac/control_center/advanced_options/duration/boot_16/shutdown/reboot_16/mobile_data/item_selected_20`；网络角标 `ic_network_{good,normal,bad}_18|21`；鼠标模拟选择器 `ic_pointer_{left,middle,right,roller}(_selected)`；手势引导 `gesture_{drag_mouse,scale,scroll_roller,change_screen,guide_line}`；`bg_remote_assistance`。
+  3. **开关行为语义**：`resources.arsc` **149 个** distinct `toolbar_*` 配置键（第四轮重测，原文 108 为解码过滤后子集；`simulate_mouse_fail_{driver,system,unknown}`、`keyboard_right_ctrl_to_{win,cmd}`、`right_alt_to_esc`、`vk_other_simulate_vibrate`、`privacy_screen_{black_screen,off_display,not_supported_desc}`、`mouse_setting_lens_sensitivity`、`float_window_show_on_toolbar_tips`、`annotation_open_failed_locked`、`auto_unlock_description_macos`…）。
+- 实施路径（**uiautomator 先行，jadx 兜底**）：
+  - 快路：真机连 `adb shell uiautomator dump` 抓远程会话中的实时视图树（Compose semantics → 无障碍节点的 bounds/content-desc/层级）+ 录屏逐帧对照，还原工具栏排布（左侧竖条 or 底 bar、折叠 `more` 二级面板、`hide_toolbar` 自动收起热区）与悬浮键拖拽/缩放/双击交互。
+  - 慢路（仅当快路缺逻辑时）：装 jadx（当前仅有 `cfr-0.152.jar`，不能读 dex）反编译 `classes*.dex`，定位 session/toolbar/vk 包（注意 `39285EFA` 壳的 71 KB 辅助 dex 运行时才解密，静态分析可能漏其内的逻辑；uiautomator 路线天然规避）。
+- CrossDesk 落点（无需引入 Compose）：`apps/android/app/src/main/java/cn/crossdesk/mobile/` 已有 `SessionControls`、`VirtualMouseBar`、`RemoteShortcutPanel`、`GamePadView`、`RemoteKeyboard`、`RemoteViewport`、`RemotePrivacyScreen` 等 View 骨架——把 `ic_toolbar_*` 清单映射进 `SessionControls` 面板、`vkplan.json` schema 驱动新增 `VirtualKeyOverlay` View（百分比坐标 + radius 圆形热区，`press_can_be_dragged/press_and_lock` 状态机），图标资源从 `composeRes/app/drawable/` 直接提取 png/webp。
+- 验收：悬浮键可按 `default_vk_plan.json` 同格式存档/加载；工具栏动作与 GameViewer 语义一一对应（退出/显示设置/键盘/鼠标模拟切换/浮窗/锁定/标注/重启关机等）。
+- 可裁剪性：三层证据相互独立——只做悬浮键（仅证据 1）或只做工具栏（证据 2+3）均可，按需选取。
+
+#### S6 首帧加速与策略（1.5-2.5 周，可后置）
+
+- ICE 前 UDP `preflight` 探测 RTT（对齐 `ExecutePreflight`），信令并行 DNS（`async_dns_resolver` 语义）。
+- 启动时 codec capability 探测缓存落盘（`encoder/decoder_codec_capability_cache.json` 语义），跨连接复用；探测形态照 GameViewer 独立子进程（`StreamerCodecDetector.exe` + `BatchProbeForAdapter`）把 NVENC/AMF SDK 加载移出主进程热路径（见 S7"架构级"）；服务端可下发按 GPU 型号的 H265 禁用规则（`streamer-config.json` 语义）。
+- 可选：QUIC DataChannel 替代 KCP 观察项（`SetProcessGPUSchedulingPriority` 已归 E1/S7，此处不重复排期）。
+
+#### E5 GPU 型号策略表（0.5 周）
+
+- 移植 `streamer-config.json` 语义（`GTX\s*6..9`/`NVIDIA\s*QUADRO` 正则禁 H265、按 brand/model 限解码）到 CrossDesk 配置：`config_center` 加 `disable_h265_codec` 规则段，本地匹配 `GetGraphicCardInfoFromWmi` 等价的 WMI 查询。
+
+### 4.5 明确不做（Non-goals）
+
+- **音频**：`nevaudio.sys` 内核虚拟音频与 AEC3 管线差异维持现状（WASAPI 已达标），本轮不投入。
+- **自研内核输入驱动**（`uuycinput.sys` 的 multi_mouse/pen 级注入）：`SendInput` + ViGEmBus（E4）覆盖键鼠+手柄主路径，不引入签名驱动运维成本。
+- **自研 IDD 驱动**：沿用 usbmmidd（E3 补档位），不换 `GameViewerIddDriver`。
+- **信令替换**：保留 CrossDesk Server WSS 体系，不引入 UU 房间/token/GeoIP。
+- **SCTP 栈**：MiniRTC 数据通道已是 KCP-over-RTP，不引入 dcsctp。
+- **"完整帧超车"**（决策记录）：上一版曾提出"队头未完成时放行后续完整 delta"。不做的理由：H.264 P 帧总引用前片，放行等于把断链帧喂给解码器（花屏直到下次刷新），并使 `awaiting_keyframe_` 防御与 `nack_->ClearUpTo()` 语义失效。延迟收益已由 S2 的 hard 压缩 + S1/S3 的同步点缩短覆盖。
+- **OpenH264 LTR**（暂缓）：上游在 `SCREEN_CONTENT_REAL_TIME` 下禁用 LTR，须 fork wels；除非出现软编低延迟硬需求，否则不投入（详见 S3）。
+
+## 5. 里程碑与验证口径
+
+**M 线**（minirtc 传输，需上游 PR）与 **E 线**（crossdesk 端侧，主仓直接合入）并行；M 线内部 P1 串行、P2 可插空。
+
+| 批次 | 线 | 阶段 | 周期 | 关键产物 | 验收指标（相对 S0 基线） |
+| --- | --- | --- | --- | --- | --- |
+| P0 | M | S0 | 3-5 天 | 发送侧三段打点 + 常量进 `MiniRtcParams` | 基线 P50/P95 分段表 |
+| P0 | E | E1 | 0.5-1 周 | D3D11 采集→编码零拷贝核对 | `capture→encode_submit` ↓ |
+| P1 | M | S1 | 1 周 | 同步点契约（短 GOP + 非 IDR 同步点） | `awaiting_keyframe_` 直方图无 >2 s 样本（恢复 P95 ≤ 500 ms 为 P1 批次项，见 §4.2） |
+| P1 | M | S2 | 1-2 周 | hard/重试表联动下调 | 等放弃段 P95 ≤ 200 ms、IDR ≤1/s |
+| P1 | M | S3 | 1-3 天 spike + 1.5-2 周 | NVENC intra-refresh 接线（spike 通过才排） | 卡顿 P95 ≤ 300 ms、IDR 尖峰 ↓50%、码率方差 ≤S1 末期 60% |
+| P2 | M | S4 | 数天 | 屏幕内容编码调参（MinQp/AQ/complexity/NVENC AQ） | 文本清晰度持平、码率 ↓ |
+| P2 | M | S5 | 2-3 周 | 压力检测 + 突发控制 + FEC 抑制源 | 分辨率保持率 ↑ |
+| P3 | E | E2 | ≤1 周 | 硬件光标（metadata + 本地叠加） | 光标跟手、无撕裂 |
+| P3 | E | E4 | 1-2 周 | ViGEmBus 手柄 | XInput 游戏识别虚拟手柄 |
+| P3 | E | E3 | ≤1 周 | usbmmidd DPI/分辨率档位 | 对齐 GameViewer 档位矩阵 |
+| P3 | E | E6 | 1-2 周 | 安卓叠加层 UI（uiautomator 先行） | 工具栏/悬浮键语义对齐 |
+| P3 | M+E | S6/E5 | 1.5-2.5 周 | preflight + 能力缓存 + GPU 策略表 | 首帧时间 ↓ |
+| P4 | M+E | S7 | 1-1.5 周 | 软解态帧内存上限 + 分辨率 floor + 编码线程数口径 | 挂机 CPU ↓、私有提交 ↓、软解不 OOM |
+
+**统一验证口径（三件套 + S7 资源占用，任何阶段都按这个报）**
+
+1. **延迟**：分段 P50/P95 表（`capture / encode / pacer / network / assemble / decode / present`），局域网与弱网（`netem` 100 ms + 2% 丢包 + 抖动）各一组。
+2. **稳定性**：每分钟 freeze 次数、单次卡顿时长 P95、`awaiting_keyframe_` 持续时长直方图、"破损可见时长"P95。
+3. **码率/清晰度**：平均码率、码率方差、每秒 IDR 次数、`MaintainResolution` 保持率、文本场景 SSIM/VMAF（可选，用于 S4/S5 的清晰度判定）。
+4. **资源占用（S7 专用，静态桌面挂机 10 min 采样）**：被控端进程 CPU 均值 ≤3%（1080p@30）、私有提交 ≤1.2 GB、GPU 3D 引擎占用 ≤5%；控制端软解态 CPU ≤25%、解码帧内存 ≤256 MB。采样用 S0 的进程计数器（`GetProcessTimes`/`Private Bytes`/PDH `GPU Engine`），与延迟表同一次运行采集，避免单独压测失真。
+
+**单测**：每 M 线阶段以 `minirtc/tests/`（已有 `fec/`、`peerconnection/`、`libdatachannel/` 用例）补对应用例；S1 的同步点判定需覆盖"IDR / intra-refresh 完成帧 / LTR 恢复帧 / 普通 P 帧"四类；E4 需在 `libs/wire/tests/` 补 `gamepad` 消息编解码用例。
+
+## 6. 风险
+
+- **S1 与 S3 的耦合**：S3 的 intra-refresh 若在 S1-B 之前上线，会出现"丢一次包冻结到下一个周期性 IDR"（当前 `key_frame_interval_=3000` ≈ 50 s @60 fps）。**顺序不可颠倒**，且 S1-A（短 GOP）是硬性兜底。另：intra-refresh 在 MiniRTC 无先例（GameViewer 硬件路径亦未做，第五轮），S3 须先过 spike gate 再排期。
+- **S2 截止调参**：`hard` 下调后若早于"最后一次 RTX 预计返程"，会把延迟收益换成 IDR 风暴。判据不是绝对 ms，而是"放弃时刻 ≥ 重试表最后一项 × RTT + 余量"；验收必须同时看 P95 与 IDR 率（两者是帕累托关系，不可要求同时下降）。
+- **NVENC intra-refresh 驱动约束**：`enableIntraRefresh` 对多 slice / RC 模式 / bitstream 校验有约束，且与 `NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY` 的组合需在目标驱动（含 H265，`NvEncoderCLIOptions.h:837-844`）实测；建议 S3 先做 H264 单驱动验证。
+- **intra-refresh 的码率抬升 vs `MaintainResolution`**：刷新带每隔 `intraRefreshPeriod` 把一批 MB 按 intra 编码，瞬时码率必然上跳；在 `MaintainResolution` 偏好下会被 `VideoAdaptationPolicy`/pacer 读成带宽压力，可能触发降分辨率或 pacer 拒绝 —— 与 S2 的"IDR ≤1/s"、S5 的"分辨率保持率 ↑"互相拉扯。S3 验收必须三条同时看（IDR 次数 / 卡顿 P95 / 分辨率保持率），不能只看 IDR 次数。
+- **OpenH264 LTR 成本**：上游在 `SCREEN_CONTENT_REAL_TIME` 下强制关闭 LTR，需 fork wels 并自维护 xmake 构建；已列为暂缓项。
+- **MiniRTC 为独立 submodule**：PR 需上游合入节奏，crossdesk 主仓以 submodule bump 同步。
+- **ViGEmBus 驱动分发**（E4）：内核驱动需签名安装（`pnputil`），UAC/企业环境可能拦截；参照 Sunshine 的安装器流程，失败时降级为"无手柄支持"而非阻断连接。
+- **S5 公式细节**：`pearson_pressure_channel` 的具体统计窗口/阈值是 nrd 私有的，近似实现若 A/B 打不平基线，再对 `link_pressure_detector` 对应函数做定向 Ghidra 反编译（有界、几个 KB）。
+
+## 7. 校准记录
+
+### 第一轮（2026-12，初版逆向快照 → 代码实况 v2）
+
+| 初版结论 | 代码实况 | 处置 |
+| --- | --- | --- |
+| P3「缺 FEC/RTX pacer 预算记账」（2 周） | `paced_sender.h:83-141` 已实现另一形式：FEC 按流+总量双预算、`fec_budget_managed_`、RTX 准入/发送双预算、`deferred_rtx_`、`RtxDropStats` 10 类原因 | **撤销**，省 2 周；仅"overuse 信号触发抑制"残差并入 S5 |
+| P1「接收端 playout-delay 钳制」（1 周） | 接收端无 jitter buffer，playout-delay 语义无落点；等效物是帧装配队头阻塞（soft/hard 截止 + `kMaxFrameAssemblyMs=1500`） | **重定向**（v3 再次修正，见下） |
+| P0「从零建分段打点」（0.5 周） | 渲染侧 `video_latency.h:25-132` 五段 + `pending_at_commit`/`drawable_wait` 已有；发送侧 `ice_transport_controller.cpp:1646-1671` 聚合已有 | **缩到 3-5 天**，只补 capture→encode_submit→encode_done→pacer_exit |
+| P2「LTR 只在 OpenH264」 | NVENC `enableLTR`/`enableIntraRefresh`（`NvEncoderCLIOptions.h:706/837`）可用且为主流路径 | **调序**：NVENC intra-refresh 先行 |
+| （未列出）延迟类参数缺失 | `minirtc.h:528-609` 无任何 deadline/burst/interval 可调项 | **新增 S0 参数化**（前置） |
+| （未列出）屏幕内容编码细节 | `iMinQp=18`、AQ 关闭、complexity 切换、NVENC `enableAQ`、`kMaxDecodeBacklog=2`、直连 burst 40 ms vs 中继 5 ms | **新增 S4 调参项** |
+
+### 第二轮（v2 → v3，聚焦"延迟优化到底动哪个旋钮"）
+
+| v2 结论 | 代码实况 | 处置 |
+| --- | --- | --- |
+| S1「完整帧超车」+「限超软截止才放开，可回退」 | `:1344` 超时即 `awaiting_keyframe_=true`，`:1259-1268` 主动丢弃其后完整 delta，`:1269-1271` 只接受 IDR；超车等于喂断链 P 帧 | **撤回**，列入 Non-goals 并记录理由 |
+| S1「截止按帧间隔收」，公式作用于 soft | soft 只做 NACK 升级与 soft FIR（`:1299-1312`），不让帧出队；出队由 hard（`:1296-1297`，下限 350 ms）决定 | **改旋钮**：hard + NACK 重试表成对下调（S2） |
+| §6「H.264 非 RPR 场景超车安全」 | P 帧总引用前片，IPPP 下不成立；真实机制是 error concealment + 破损持续到下次刷新 | **删除该安全判断**，改为"不超车"决策 |
+| S2「NVENC intra-refresh 先行」 | 但 `IsH264KeyFrame` 只认 NAL type 5（`:40-60`），intra-refresh/LTR 帧无法解除 `awaiting_keyframe_` | **前置新增 S1 同步点契约**，S3 依赖 S1 |
+| S2「OpenH264 LTR 兜底」 | 上游 wels 在 `SCREEN_CONTENT_REAL_TIME` 下强制关 LTR，需 fork；MiniRTC 正是该 usage type | **降级为暂缓/不做** |
+| S1 验收「P95↓ 且 IDR 率 ↑0」 | 与 §6 "IDR 风暴"风险互斥，二者是帕累托关系 | **改为三件套口径**（卡顿时长/IDR 频率/破损时长） |
+| §2 表与 §1：playout-delay、FEC/RTX 行 | 与已撤销/已重定向结论冲突；「见 §4.3」引用失效 | **全表更新 + 交叉引用修正** |
+| 优先级：S0-S4 + E1-E6 混排 | P1 内部依赖强（S1→S2/S3 契约耦合），E 线完全独立 | **重排为 P0-P3 三轨**，保留全部范围 |
+
+### 第三轮（v3 → v4，系统负载项逐条核实）
+
+| 新增负载项 | 代码实况 | 处置 |
+| --- | --- | --- |
+| 「软解 fallback 分辨率/内存钳制」 | 零命中成立；但 Windows 上 H264 软解回退是 `OpenH264Decoder`（`video_decoder_factory.cpp:140/:165`），wels 无 lowres 参数，"降档解码"无法落地 | **改做法**：只保留帧内存上限（省显存）+ 软解态抬高分辨率阶梯 floor（让发送端少编码才省 CPU） |
+| 「H264 收端 SPS/PPS tracker」省 CPU | `openh264_decoder.cpp:149` 走 `DecodeFrameNoDelay`，参数集由 wels 内部缓存；H264 的 SPS/PPS 通常只随 IDR 出现 | **改判**：并入 S1 作为"同步点判定/分辨率变化/VUI 改写"能力件，不作负载项 |
+| 「输出帧率跟随输入」缺失 | `encoder_input_timing.h:20-56` `EncoderInputCadence` + `ice_transport_controller.cpp:1132-1150` `SetInputFrameRate` + `openh264_encoder.cpp:419-431` 已实现 | **撤销**；只留副作用提醒：`uiIntraPeriod` 按帧数计，fps 变化会让 GOP 时间漂移，S1 需按时间换算 |
+| 「日志轮转上限」待补 | 已是 `rotating_file_sink_mt(…, 5 MB, 3)`（`apps/desktop/src/log/rd_log.cpp:93-94`），上限 20 MB | **撤销**，只留 `flush_on(info)` 写盘频率可选项 |
+| 「进程 GPU 调度优先级」 | 零命中成立，但同一件事在 E1/S6/S4附 三处重复排期 | **合并 owner 到 E1**，S6 只留 nvcodec 收尾 |
+| 负载项与清晰度主线同批（塞在 S4 附） | 负载项只依赖 S0、与 S1-S3 契约无关，且收益是"长时间挂机/低配控制端" | **独立为 P4/S7 轨**，§4.0 与 §5 均加行 |
+
+### 第四轮（v4 → v5，GameViewer 侧字符串证据复核）
+
+前几轮的核实都压在 CrossDesk 侧"有没有"上，本轮补查 GameViewer 侧"声称存在"的原始证据（`strings -c` 计数）：
+
+| v4 声称（GameViewer 证据） | 复核结果 | 处置 |
+| --- | --- | --- |
+| §2 帧同步点行：`frame_is_keyframe` + RFI/PLI 语义 | `frame_is_keyframe` 0 命中；`rfi` 18 次均为大小写不敏感子串误配（`allOrFirstTier`/`VPPColorFill`/`Starfield`），无 RFI 反馈格式串 | **作废重写**：改引 `WebRTC-SpsPpsIdrIsH264Keyframe` field-trial、`idr_pic_id is invalid`/`nal_type < 32` 断言、LTR `feedback_type`/`uiIdrPicId` marking/recovery |
+| §2 NvEnc 行：`enable_intra_refresh` 相关参数与 RFI 反馈链 | `enable_intra_refresh`/`intra_refresh`/`intraRefresh` 全 0——**GameViewer 的 NVENC 路径没有 intra-refresh**；其恢复全走 fork-wels LTR（恰为本文"暂缓"项） | **改判证据来源**：S3 的 intra-refresh = MiniRTC 现成旋钮的等效推导，非 GameViewer 实证做法；§4.2 S3 加归因预案（不达预期时回退 wels LTR 对照） |
+| E6：arsc 108 个 `toolbar_*` 键 | distinct regex 重测 = **149**（108 系早期解码过滤子集） | **数字修正**，证据性质不变 |
+| §2/§4 其余全部 `*.cc` 路径与参数名（`loss_observation_band`/`link_pressure_detector`/`aimd_burst_size_control`/`burst_group_tracker`/`pearson_pressure_channel`/`unified_aimd_rate_control`/`quic_data_channel`/`dckcp_transport`/`h264_sps_pps_tracker`/`h265_vps_sps_pps_tracker`/`sps_vui_rewriter`/`rsfec_sender`/`VideoDecoderSoftwareFallbackWrapper`/`max_decoder_frame_memory_length`/`enable_stable_playout_delay`/`disable_padding_in_non_probe_mode`/`Auto correcting Output Framerate`/`uiIntraPeriod`/`GetHwSchStatus`/`BatchProbeForAdapter`/`ExecutePreflight`/`NativeUdpPreflightService`/`SetProcessGPUSchedulingPriority`/`GetGraphicCardInfoFromWmi`/`RemoteGuardContext`） | 逐项 ≥1 命中 | **确认无误**，维持原引用 |
+
+结论：v5 的结构性决策（P0-P4 批次、S1 契约前置、S2 动 hard、S3 选 intra-refresh）不变；变化只在证据标注层——S3 从"GameViewer 做法"改标"等效推导 + 归因预案"，是本文档第一次明确"借鉴对象没做过某事但我们的栈有现成旋钮"的边界。
+
+### 第五轮（v5 → v6，硬件路径恢复能力补查 + 指标口径收口）
+
+第四轮只证到"无 intra-refresh"。本轮把同一批字符串往"恢复手段全谱"方向再扫一遍，得到一条改变 S3 定级的结论：
+
+| 假设 | 字符串实况（`streamer.dll`，ASCII 全量） | 处置 |
+| --- | --- | --- |
+| GameViewer 硬件路径至少走 LTR | `enableLTR` 0、`NvEncLTR` 0、`enableIntraRefresh` 0 —— **硬件路径无 LTR 也无 intra-refresh** | 硬件路径的恢复只有按需 IDR：`ForceIntraFrame` 1、`IDR_INTERVAL` 3、`uiIntraPeriod` 9（动态改 IDR 周期） |
+| S3 是"照抄 GameViewer" | 对方硬件路径根本没做，LTR 只在 wels 软件分支（`WelsBuildRefListScreen` 5、`bIsSceneLTR` 1） | S3 改判**首创**：加 1-3 天 spike gate；不通过即降级为 S1-A 短 GOP，不滑向 fork wels |
+| S2 交付"卡顿 P95 ≤300 ms" | 该指标依赖 S3 摊薄"等 IDR"段，S2 单独达不到 | 改 S2 交付为"等放弃段 P95 ≤200 ms、IDR ≤1/s"；300 ms 移到 S3/批次验收（§4.0 的 S2 行、§5 的 P1 行同步修正） |
+| S3"码率方差收窄"可验收 | 无可判定门槛 | 量化为"弱网 10 s 窗口方差 ≤ S1 末期 60%"+"pacer 队列 >100 ms 样本占比 ↓50%" |
+| S7 软解钳制缺证据 | `max_decoder_frame_memory_length` ×3、`VideoDecoderSoftwareFallbackWrapper` ×1 命中 | S7 首条补注"对方媒体栈确有同名钳制" |
+| E6 `toolbar_*` = 149 | `resources.arsc` 正则 `toolbar_[A-Za-z0-9_]{2,40}`：152 次 / distinct **149** | 确认 |
+
+另修 §2 两行措辞：帧同步点行与 NvEnc 行都要写明"GameViewer 侧非 IDR 同步点能否解除等待无字符串证据"，避免后续把 S1-B 当移植项。
