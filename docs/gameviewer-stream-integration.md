@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v7，2026-12 第六轮"文档-代码对齐"后）变更摘要**
+> **本版（v8，2026-12 第七轮"未验证清单补证"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -12,6 +12,7 @@
 > 7. **第四轮（v4 → v5，GameViewer 侧证据复核）**：`frame_is_keyframe`/`enable_intra_refresh`/RFI 三处字符串在 streamer.dll 中 0 命中（RFI 的 18 次是 `allOrFirstTier` 等大小写误配）——**GameViewer 并没有 NVENC intra-refresh 路径**，其丢包恢复全在 fork-wels LTR（`WelsBuildRefListScreen`/`bIsSceneLTR`/`uLTRSentNum`）；S3 选 intra-refresh 是 CrossDesk 依据 MiniRTC 现成旋钮（`NvEncoderCLIOptions.h:706`）的**等效推导**而非移植，已在 §2/§4.2 标注证据来源与归因预案；E6 `toolbar_*` 键数 108 → **149**（distinct 重测）。
 > 8. **第五轮（v5 → v6，硬件路径恢复能力补查）**：`enableLTR`/`enableIntraRefresh`/`NvEncLTR` 在 `streamer.dll` 同样 0 命中，而 `ForceIntraFrame`/`IDR_INTERVAL`/`uiIntraPeriod` 在场 —— GameViewer 的**硬件路径既无 LTR 也无 intra-refresh**，丢包恢复只有"按需 IDR + 动态改 IDR 周期"。故 S3 无参考实现、属首创，加 **1-3 天 spike gate**；同时修正 S2 的交付目标与 S3 的验收门槛（原"卡顿 P95 ≤300 ms"错挂在 S2）。
 > 9. **第六轮（v6 → v7，文档与代码对齐）**：把 §4.2 S1 的行号锚点全部改写为当前树实况（`IsH264KeyFrame` 在 `:52`、放弃在 `:1460-1462`、置位在 `:1508`、丢 delta 在 `:1422-1431`、放行判定在 `:1432-1433`）；把"同步点信号走 SDP / 应用层信令"的旧描述改回已选定的 **RTP 头扩展**（并说明因此不再需要 `libs/wire` 版本协商）；旋钮计数 8 → **9**（补 `recovery_epoch_extension`）；S2 的"等放弃 ≥350 ms"标注为旧公式、配对公式现行 150-600 ms；新增**「已落地但未验证」清单**（两字节扩展从未上过真实链路、epoch 目前只挂帧不参与放行、S1-B1 单测未写）。
+> 10. **第七轮（v7 → v8，给清单第 1 条补证据）**：`minirtc/tests/` 没有任何构建入口，所谓"有测试目录"并不等于能跑；本轮新增 `minirtc_recovery_epoch_test`（xmake target，`set_default(false)`）+ `tests/rtp_packet/recovery_epoch_test.cpp`，23 条断言全过；写用例时暴露并修掉一个真实缺陷——两字节扩展的填充是**字节级**的，原实现只在 `id==0 && len==0` 时前进一字节，遇到单字节 `0x00` 填充会把下一字节当长度误读，已改为 `if (id == 0) { ++offset; continue; }`（RFC 5285 §4.3）。仍未验证：没有抓过真实报文，闭环只覆盖"自写端 ↔ 自读端"。
 
 ## 1. 结论摘要
 
@@ -312,7 +313,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 3. **码率/清晰度**：平均码率、码率方差、每秒 IDR 次数、`MaintainResolution` 保持率、文本场景 SSIM/VMAF（可选，用于 S4/S5 的清晰度判定）。
 4. **资源占用（S7 专用，静态桌面挂机 10 min 采样）**：被控端进程 CPU 均值 ≤3%（1080p@30）、私有提交 ≤1.2 GB、GPU 3D 引擎占用 ≤5%；控制端软解态 CPU ≤25%、解码帧内存 ≤256 MB。采样用 S0 的进程计数器（`GetProcessTimes`/`Private Bytes`/PDH `GPU Engine`），与延迟表同一次运行采集，避免单独压测失真。
 
-**单测**：`minirtc/tests/` 目前是"手编独立程序"集合（如 `tests/io_statistics_bitrate_test.cpp` 顶部注释直接给出 `c++ -std=c++17 -pthread -I… -o …` 的编译命令），`fec/`/`peerconnection/`/`libdatachannel/` 下是联调用例与 helper，**没有 gtest、也没有注册进 xmake 的测试 target**。所以"S1 的同步点判定需覆盖 IDR / intra-refresh 完成帧 / LTR 恢复帧 / 普通 P 帧四类"这句要分两步兑现：先给 `rtp_packet`/`rtp_packetizer_h264` 补一个可按上述命令独立编译的用例（两字节 profile 解析、32 位对齐填充、元素越界、12 字节块布局、与 abs-send-time 互斥），再决定是否引入统一测试 target；在此之前，凡"已实现"的线格式都应视为**未验证**（见 §7 第六轮清单）。E4 需在 `libs/wire/tests/` 补 `gamepad` 消息编解码用例。
+**单测**：`minirtc/tests/` 原本只有"手编独立程序"集合（如 `tests/io_statistics_bitrate_test.cpp` 顶部注释直接给出 `c++ -std=c++17 -pthread -I… -o …` 的编译命令），`fec/`/`peerconnection/`/`libdatachannel/` 下是联调用例与 helper，**没有 gtest**。第七轮补了第一个带构建入口的用例：`tests/rtp_packet/recovery_epoch_test.cpp` + xmake target `minirtc_recovery_epoch_test`（`set_default(false)`，不参与默认构建，显式 `xmake build minirtc_recovery_epoch_test` 才编译），覆盖两字节 profile 解析、32 位对齐填充（含单字节 `0x00` 填充）、元素越界拒绝、12 字节块布局、与 abs-send-time 互斥，当前 23 条断言全过。后续"S1 的同步点判定需覆盖 IDR / intra-refresh 完成帧 / LTR 恢复帧 / 普通 P 帧四类"仍待 B2 接进放行条件后补用例。E4 需在 `libs/wire/tests/` 补 `gamepad` 消息编解码用例。
 
 ## 6. 风险
 
@@ -402,9 +403,20 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | S2 等放弃下限 | 表格写"≥ 350 ms"如常 | `HardFrameRecoveryDeadlineMsFromSchedule`（min 150 / max 600）在 `nack_max_retries > 0` 时取代旧直线 | 表格标注旧公式，配对公式为现行 |
 | 未验证项 | 无 | 见下清单 | 新增「已落地但未验证」清单 |
 
+### 第七轮（v7 → v8，给未验证清单补第一条证据）
+
+触发：清单第 1 条"两字节扩展没有任何用例"，而 `minirtc/tests/` 没有任何构建入口，等于"写了代码也没人跑"。本轮把"能跑的证据"补齐，并顺手修掉写用例时暴露的解析缺陷。
+
+| 事项 | 处置 |
+| --- | --- |
+| 测试入口 | 新增 xmake target `minirtc_recovery_epoch_test`（`set_default(false)`，默认构建不受影响）+ `tests/rtp_packet/recovery_epoch_test.cpp`，23 条断言全过 |
+| 解析缺陷 | RFC 5285 §4.3 的填充是**字节级**的（id 0 保留），原实现只在 `id==0 && len==0` 时前进一字节，遇到"单个 `0x00` 填充 + 元素"会把下一字节当长度误读；改为 `if (id == 0) { ++offset; continue; }` |
+| 用例覆盖 | 两字节 profile、单/双 `0x00` 填充、元素越界拒绝、12 字节块布局（profile/len/id/len/4 字节 epoch/2 字节填充）、与 abs-send-time 互斥、knob=0 时不追加扩展 |
+| 仍未验证 | 没有抓过真实报文；只有"自写端 ↔ 自读端"闭环（`RtpPacketizerH264::BuildNalu` 出包 → `RtpPacket::Build` 解析），因此捕获不了"对端如何理解这 12 字节"
+
 **「已落地但未验证」清单**（后续每轮只增不减，直到有数据；这是本文档第一次把"写了代码"与"验证过"分开记账）
 
-1. **两字节头扩展从未上过真实链路**：`recovery_epoch_extension` 默认 0，"线上逐字节不变"是设计承诺而非实测；`minirtc/tests/` 下没有 `rtp_packet`/`rtp_packetizer_h264` 用例（现有只有 `fec`/`libdatachannel`/`opus`/`peerconnection`）。验证方式：补单测（两字节 profile 解析、32 位对齐填充、元素越界、12 字节块布局、与 abs-send-time 互斥），再用 Wireshark 抓一次直连报文比对扩展块。
+1. **两字节头扩展未上过真实链路**：第七轮已补可执行用例（`tests/rtp_packet/recovery_epoch_test.cpp`，xmake target `minirtc_recovery_epoch_test`，23 条断言全过：两字节 profile 解析、单字节与双字节 `0x00` 填充、元素越界拒绝、12 字节块布局、与 abs-send-time 互斥、knob=0 时不追加扩展）。**剩余缺口**：①仍未抓过真实报文（应直连抓一次关键帧比对 12 字节块）；②解析器本轮按 RFC 5285 §4.3 把"id=0 即填充、逐字节前进"补上（原实现只在 `id==0 && len==0` 时前进，遇到单字节 `0x00` 填充会误读成 `id=0,len=<下一字节>`），这条改动本身没有被真实发送端验证过。
 2. **epoch 只挂帧、不参与放行**：`PendingFrame::recovery_epoch` 有值，但 `:1432-1433` 的判定完全没读它；B2 所需的"当前 resync 代次"状态（`resync_seq`）尚不存在，`epoch > 当前代次` 这条比较规则没有落点。
 3. **"旧对端逐字节不变"只覆盖发送方向**：knob=0 时不追加扩展，这一点成立；但接收侧 `RtpPacket::Parse` 新增了两字节分支，旧行为是"未知 profile → 返回 false → 整包丢弃"，现在会解析。对不发该扩展的对端无影响，对会发两字节扩展的对端属行为改善——两种情形都没有实测证据。
 4. **首帧策略（S6）只有条目没有度量**：§5 的验收写"首帧时间 ↓"没有门槛，S0-B 的 `Send egress frame age` 也只覆盖稳态帧；开工前必须先补首帧分段打点（建连/首包/首解码/首呈现），否则"感觉快了"不构成验收。严格程度与本清单第 1 条一致。
