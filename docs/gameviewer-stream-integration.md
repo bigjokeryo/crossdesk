@@ -131,7 +131,8 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - 加上 S0-B 的 `Send egress frame age`，这四条改动的前后差别可以直接在同一把尺子上读出来（该指标天然包含采集侧拷贝、Map、转换与上传）。
   - **落地状态（E1-b，2026-12-04 已实施并提交）**：第 ② 项"多余 memcpy"已消除。做法是给 `CapturedNv12FramePool` 增加 `Acquire(width, height)`（复用原有空闲缓冲回收逻辑，只 `resize` 不做拷贝），并让 `ScreenCapturerDxgi::ConvertFrame()` 直接 `libyuv::ARGBToNV12` 写进池化帧的存储里（新增 `CapturedNv12Frame::MutablePixels()` / `PixelBytes()`）；两个调用点（`drain_readback`、`deliver_cached`）改为把产出的帧直接交给 `cached_cpu`，`CopyFrom` 退化为 `Acquire + memcpy` 仅供其它调用者。原先 `nv12_frame_` 这块 scratch 只在与池同时失败时兜底，正常路径不再产生第二份 3.1 MB 拷贝。编译通过（`crossdesk` 47.6s），静态核对：帧引用从 `Acquire` 的 1 起算，`cached_cpu.reset()` 触发 `Release()`，失败分支显式释放，无泄漏或双释放。**未验证**：没有跑过实机采集（`Send egress frame age` 的前后对比需要真实会话），收益按审计估算约 0.4-0.6 ms/帧。已补可运行用例：`apps/desktop/tests/captured_nv12_frame_pool_test.cpp`（target `captured_nv12_frame_pool_test`，33 条断言覆盖描述符平面指针/stride、奇数与零尺寸拒绝、短源缓冲拒绝、`max_cached_buffers=1` 时缓冲指针复用、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平），`xmake -y -j 12 captured_nv12_frame_pool_test` → `all 33 checks passed`；D3D 转换段（`ConvertFrame` 的 Map/ARGBRotate/ARGBToNV12）仍需实机验证。
   - 剩余三项（GPU 光标合成、`ARGBToNV12` 多线程、`intel_demand_` CPU 偏好核实）未动。
-  - **落地状态（E1-c 几何层，2026-12-04）**：第 ① 项的坐标层已抽出并可测——`apps/desktop/src/platform/windows/screen_capturer/cursor_composite_rect.h` 提供 `CursorImageMetrics()`（单色光标高度折半、热点读取）与 `PlanCursorComposite()`（虚拟屏幕坐标 → 纹理像素、热点平移、四边裁剪、越界返回不合成）。用例 `apps/desktop/tests/cursor_composite_rect_test.cpp`（32 条断言，覆盖负原点副屏、左右边缘裁剪、跨屏跳过、隐藏/空句柄、零尺寸纹理），`all 32 checks passed`。**着色器绘制与 D3D 资源管理未接**，仍需真机；HDR/旋转未适配。光标位图光栅化已抽出：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 32-bpp BGRA（单色光标无 alpha，改用 `DI_MASK` 掩码恢复透明度），用例 `cursor_bitmap_renderer_test` 19 条断言（颜色序 BGRA、彩色光标不透明、单色掩码透明/不透明两侧、隐藏与零尺寸拒绝、按图标自身尺寸渲染）全部通过。
+  - **落地状态（E1-c 像素层与合成渲染器，2026-12-04）**：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 top-down 32bpp DIB 并作为 BGRA 上传；单色光标在 `DI_NORMAL` 下整幅 alpha 为 0，改以 `DI_MASK` 反转出透明度。`cursor_composite_renderer.h/.cpp` 用 D3D11 全屏三角 + 光标纹理采样 + `SRC_ALPHA/INV_SRC_ALPHA` 混合把光标画进渲染目标，按 `plan.dest` 设 scissor/viewport，绘制前后恢复 RTV/rasterizer/scissor/viewport/blend。**该渲染器尚未接入采集路径**（`DxgiNv12Frames` 还没为 `source_` 建 RTV，GPU 分支仍以 `FrameCursor::draw` 强制 CPU 回读）。
+   - **落地状态（E1-c 几何层，2026-12-04）**：第 ① 项的坐标层已抽出并可测——`apps/desktop/src/platform/windows/screen_capturer/cursor_composite_rect.h` 提供 `CursorImageMetrics()`（单色光标高度折半、热点读取）与 `PlanCursorComposite()`（虚拟屏幕坐标 → 纹理像素、热点平移、四边裁剪、越界返回不合成）。用例 `apps/desktop/tests/cursor_composite_rect_test.cpp`（32 条断言，覆盖负原点副屏、左右边缘裁剪、跨屏跳过、隐藏/空句柄、零尺寸纹理），`all 32 checks passed`。**着色器绘制与 D3D 资源管理未接**，仍需真机；HDR/旋转未适配。光标位图光栅化已抽出：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 32-bpp BGRA（单色光标无 alpha，改用 `DI_MASK` 掩码恢复透明度），用例 `cursor_bitmap_renderer_test` 19 条断言（颜色序 BGRA、彩色光标不透明、单色掩码透明/不透明两侧、隐藏与零尺寸拒绝、按图标自身尺寸渲染）全部通过。
   - `intel_demand_->PrefersCpu()` 核实结论：它不是 Intel 专用开关，而是 minirtc 的 CPU 消费者反馈通道（`DxgiNv12Frame::Readback` 会 `RequestCpuFrames()`，2 秒内回落到 CPU 路径），**应保留**，审计第 ④ 项结案。
 
 ### 4.2 P1 延迟主线（严格串行）
@@ -520,3 +521,14 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | 用例 | `apps/desktop/tests/cursor_composite_rect_test.cpp`（target `cursor_composite_rect_test`）：32 条断言覆盖热点平移、左右边缘裁剪、负原点副屏、跨屏跳过、隐藏/空句柄、零尺寸纹理、单色光标高度 |
 | 结果 | `xmake -y -j 12 cursor_composite_rect_test` → ok 0.67s；运行 `all 32 checks passed` |
 | 未覆盖 | 着色器绘制本身（`PSSetShaderResources` + 全屏三角 + 光标纹理采样）与 D3D 资源生命周期仍需真机；HDR/旋转路径未适配 |
+### 第十三轮（v13 → v14，GPU 光标合成的像素层与渲染器）
+
+触发：第十二轮只落了几何层，光标像素与 GPU 绘制仍是空白。
+
+| 事项 | 结论 |
+| --- | --- |
+| 改动 | 新增 `cursor_bitmap_renderer.h/.cpp`（GDI → BGRA，单色光标用 DI_MASK 反转 alpha）与 `cursor_composite_renderer.h/.cpp`（D3D11 全屏三角 + 纹理采样 + alpha 混合 + scissor/viewport） |
+| 用例 | `cursor_bitmap_renderer_test`（19 条断言）；`cursor_composite_renderer_test`（17 条断言：WARP 回读验证不透明替换、矩形外不变、50% 混合、越界裁剪、完全越界拒绝、空位图拒绝） |
+| 结果 | `all 19 checks passed` / `all 17 checks passed` |
+| 坑 | WARP 上不设 viewport 时 `Draw` 不产生像素；`PSSetShaderResources(0, 1, nullptr)` 在该环境直接 AV，须传指向空指针的地址；`ClearRenderTargetView` 分量顺序是 RGBA，对 BGRA 纹理断言要反过来 |
+| 未覆盖 | 接线（为 `source_` 建 RTV 并在 `VideoProcessorBlt` 前调用渲染器）、HDR/旋转、真机帧龄对比 |

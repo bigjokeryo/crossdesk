@@ -252,6 +252,24 @@ function setup_targets()
         add_files("apps/desktop/tests/cursor_bitmap_renderer_test.cpp",
             "apps/desktop/src/platform/windows/screen_capturer/cursor_bitmap_renderer.cpp")
 
+    target("cursor_composite_renderer_test")
+        set_kind("binary")
+        set_default(false)
+        if is_os("windows") then
+            add_cxxflags("/utf-8")
+        end
+        add_packages("spdlog")
+        add_includedirs("apps/desktop/src", "apps/desktop/src/log",
+            "apps/desktop/src/screen_capturer",
+            "apps/desktop/src/platform/windows/screen_capturer")
+        add_files("apps/desktop/tests/cursor_composite_renderer_test.cpp",
+            "apps/desktop/src/platform/windows/screen_capturer/cursor_bitmap_renderer.cpp",
+            "apps/desktop/src/log/rd_log.cpp",
+            "apps/desktop/src/platform/windows/screen_capturer/cursor_composite_renderer.cpp")
+        if is_os("windows") then
+            add_syslinks("d3d11", "dxgi", "d3dcompiler", "user32")
+        end
+
     target("windows_manifest_resource_test")
         set_kind("binary")
         set_default(false)
