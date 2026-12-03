@@ -312,7 +312,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 3. **码率/清晰度**：平均码率、码率方差、每秒 IDR 次数、`MaintainResolution` 保持率、文本场景 SSIM/VMAF（可选，用于 S4/S5 的清晰度判定）。
 4. **资源占用（S7 专用，静态桌面挂机 10 min 采样）**：被控端进程 CPU 均值 ≤3%（1080p@30）、私有提交 ≤1.2 GB、GPU 3D 引擎占用 ≤5%；控制端软解态 CPU ≤25%、解码帧内存 ≤256 MB。采样用 S0 的进程计数器（`GetProcessTimes`/`Private Bytes`/PDH `GPU Engine`），与延迟表同一次运行采集，避免单独压测失真。
 
-**单测**：每 M 线阶段以 `minirtc/tests/`（已有 `fec/`、`peerconnection/`、`libdatachannel/` 用例）补对应用例；S1 的同步点判定需覆盖"IDR / intra-refresh 完成帧 / LTR 恢复帧 / 普通 P 帧"四类；E4 需在 `libs/wire/tests/` 补 `gamepad` 消息编解码用例。
+**单测**：`minirtc/tests/` 目前是"手编独立程序"集合（如 `tests/io_statistics_bitrate_test.cpp` 顶部注释直接给出 `c++ -std=c++17 -pthread -I… -o …` 的编译命令），`fec/`/`peerconnection/`/`libdatachannel/` 下是联调用例与 helper，**没有 gtest、也没有注册进 xmake 的测试 target**。所以"S1 的同步点判定需覆盖 IDR / intra-refresh 完成帧 / LTR 恢复帧 / 普通 P 帧四类"这句要分两步兑现：先给 `rtp_packet`/`rtp_packetizer_h264` 补一个可按上述命令独立编译的用例（两字节 profile 解析、32 位对齐填充、元素越界、12 字节块布局、与 abs-send-time 互斥），再决定是否引入统一测试 target；在此之前，凡"已实现"的线格式都应视为**未验证**（见 §7 第六轮清单）。E4 需在 `libs/wire/tests/` 补 `gamepad` 消息编解码用例。
 
 ## 6. 风险
 
