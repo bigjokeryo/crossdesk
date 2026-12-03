@@ -9,6 +9,7 @@
  * the range the caller budgets for.
  */
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -111,13 +112,49 @@ void CheckThreadCount() {
   Check(threads <= 4, "thread count stays within the cap");
 }
 
+// Reports what this machine actually does, so the gain E1-c claims can be
+// checked instead of estimated. Kept out of the pass/fail checks: timing on a
+// shared CI box is not a regression signal.
+void Benchmark() {
+  constexpr int kWidth = 1920;
+  constexpr int kHeight = 1080;
+  constexpr int kIterations = 20;
+  const int stride = kWidth * 4;
+
+  std::vector<uint8_t> bgra;
+  FillPattern(&bgra, kWidth, kHeight, stride);
+  const size_t y_plane = static_cast<size_t>(kWidth) * kHeight;
+  std::vector<uint8_t> nv12(y_plane * 3 / 2, 0);
+
+  const int threads = crossdesk::Nv12ConvertThreadCount();
+  auto measure = [&](int band_threads) {
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < kIterations; ++i) {
+      crossdesk::ConvertBgraToNv12Parallel(
+          bgra.data(), stride, kWidth, kHeight, nv12.data(), kWidth,
+          nv12.data() + y_plane, kWidth, band_threads);
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    return std::chrono::duration<double, std::milli>(elapsed).count() /
+           kIterations;
+  };
+
+  const double single = measure(1);
+  const double parallel = measure(threads);
+  std::printf("bench 1920x1080: single %.2f ms, %d threads %.2f ms (%.2fx)\n",
+              single, threads, parallel, single / parallel);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   CheckBandedSizes();
   CheckStridedSource();
   CheckRejections();
   CheckThreadCount();
+  if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
+    Benchmark();
+  }
 
   if (g_failures == 0) {
     std::printf("all %d checks passed\n", g_checks);
