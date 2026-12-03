@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v22，2026-12 第二十一轮"首帧第一段打点"后）变更摘要**
+> **本版（v23，2026-12 第二十二轮"发送侧首帧"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -25,6 +25,7 @@
 > 20. **第十九轮（v19 → v20，GPU 路径的适用边界）**：GPU 直通路径补上 HDR 条件（原先只排除旋转），HDR 输出改为打日志并回落 CPU 路径——否则 HDR 屏会把未做色调映射的画面直接编码出去。
 > 21. **第二十轮（v20 → v21，光标-only 帧的 GPU 重合成）**：指针在未变化的桌面上移动时不再整帧回读——`Recomposite()` 复用上一帧的桌面副本，只重画光标并重新 Blt；失败才回落到回读。
 > 22. **第二十一轮（v21 → v22，首帧第一段打点）**：接收侧记首个 RTP 包到第一帧交给解码器的耗时（`First frame: wire_to_frame`），S6 的首帧时间从此可以拆段归因。
+> 23. **第二十二轮（v22 → v23，发送侧首帧）**：记"首帧提交 → 编码完成"的冷启动耗时（`First frame: submit_to_encode`），首帧账本四段齐（建链/编码冷启动/线上/呈现）；顺带记下 Windows 编码器不写 `EncodedTimestamp` 这个坑。
 
 ## 1. 结论摘要
 
@@ -321,6 +322,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 - 启动时 codec capability 探测缓存落盘（`encoder/decoder_codec_capability_cache.json` 语义），跨连接复用；探测形态照 GameViewer 独立子进程（`StreamerCodecDetector.exe` + `BatchProbeForAdapter`）把 NVENC/AMF SDK 加载移出主进程热路径（见 S7"架构级"）；服务端可下发按 GPU 型号的 H265 禁用规则（`streamer-config.json` 语义）。
 - 可选：QUIC DataChannel 替代 KCP 观察项（`SetProcessGPUSchedulingPriority` 已归 E1/S7，此处不重复排期）。
 - **落地状态（首帧第一段打点，2026-12-04）**：`rtp_video_receiver.cpp` 在第一个 RTP 包到达时记下时刻，第一帧交给解码器时打一次 `First frame: wire_to_frame=…ms size=… keyframe=…`——这是"首帧时间"里**可归因于接收侧**的那一段（等关键帧 + 装配）。发送侧（采集→编码→出网）用 S0-B 的帧龄反推，中间的解码与呈现由桌面端 `video_latency.h` 的 `received→presented` 覆盖。三段合起来才是完整首帧账本；在此之前 S6 的验收只有"首帧时间 ↓"一个数，无法定位。
+- **落地状态（发送侧首帧，2026-12-04）**：`ice_transport_controller.cpp` 在 `StreamContext` 记首帧送入编码器的时刻，编码回调第一次触发时打 `First frame: submit_to_encode=…ms keyframe=…`——即**编码器冷启动**（首个 IDR 的编码耗时）那一段。与接收侧的 `wire_to_frame`、S0-B 的 `Send egress frame age`、桌面端 `received→presented` 拼起来，"首帧时间"第一次能被拆到段。注意 `EncodedFrame::EncodedTimestamp()` 在 Windows 编码器里没人写（只有 Android 写），所以不能靠帧自带时间戳反推，必须像这样在回调里取当前时刻。
 
 #### E5 GPU 型号策略表（0.5 周）
 
@@ -649,3 +651,13 @@ S0 之后打点已经散在五处，但要回答"这一轮到底慢在哪"得同
 | 覆盖范围 | 接收侧"线上到达 → 交给解码器"；发送侧用 S0-B 帧龄，解码/呈现用 `video_latency.h` 的 `received→presented` |
 | 验证 | `minirtc` build ok 16.7s、`crossdesk` build ok 53.4s；无实机会话日志可比对 |
 | 未覆盖 | 首帧的"编码器预热"开销（首个 IDR 的编码耗时）仍需在发送侧单独打点 |
+
+### 第二十二轮（v22 → v23，发送侧首帧）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | 上一轮只补了接收侧；首帧的另一半是"编码器冷启动"（首个 IDR 的编码耗时），这正是 S6 想优化却一直没有读数的一段 |
+| 做法 | `StreamContext` 记首帧提交时刻，编码回调首次触发时打 `First frame: submit_to_encode=…ms keyframe=…` |
+| 发现 | `EncodedFrame::EncodedTimestamp()` 在 Windows 编码器（NVENC/WMF）里从不赋值，只有 `android_media_codec.cpp` 会写 ⇒ 不能用帧时间戳差分，只能在回调里取时钟 |
+| 验证 | `minirtc` build ok 15.9s；`crossdesk` 见下轮记录 |
+| 未覆盖 | 首帧的"ICE/DTLS 建链"段仍无打点，只能靠会话日志时间戳差分 |
