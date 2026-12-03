@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "rd_log.h"
+#include "nv12_convert.h"
 #include "screen_capturer.h"
 #include "stable_display_slots.h"
 
@@ -131,6 +132,8 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   std::mutex switch_mutex_;
 
   unsigned char* nv12_frame_ = nullptr;
+  // Banded BGRA -> NV12 workers for full-frame conversions (E1-c).
+  const int nv12_convert_threads_ = Nv12ConvertThreadCount();
   int nv12_width_ = 0;
   int nv12_height_ = 0;
   std::vector<uint8_t> rotated_frame_;

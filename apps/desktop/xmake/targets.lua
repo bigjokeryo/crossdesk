@@ -233,6 +233,17 @@ function setup_targets()
         add_files("apps/desktop/tests/captured_nv12_frame_pool_test.cpp",
             "apps/desktop/src/screen_capturer/captured_nv12_frame.cpp")
 
+    -- Parallel BGRA -> NV12 banding for the capture thread (E1-c). Bands are
+    -- split on even row boundaries, so the only thing a test can prove is that
+    -- every split is byte-identical to a single-threaded conversion.
+    target("nv12_convert_test")
+        set_kind("binary")
+        set_default(false)
+        add_includedirs("apps/desktop/src", "apps/desktop/src/screen_capturer")
+        add_files("apps/desktop/tests/nv12_convert_test.cpp",
+            "apps/desktop/src/screen_capturer/nv12_convert.cpp")
+        add_packages("libyuv")
+
     -- Cursor geometry for the GPU-side compositor: hotspot translation, edge
     -- clipping and virtual-screen origins are decided here, before any D3D
     -- resource is touched.
@@ -464,6 +475,7 @@ function setup_targets()
             add_deps("privacy", "windows_hdr_capture")
             add_packages("libyuv", "nlohmann_json")
             add_files("apps/desktop/src/screen_capturer/captured_nv12_frame.cpp")
+            add_files("apps/desktop/src/screen_capturer/nv12_convert.cpp")
             add_files("apps/desktop/src/platform/windows/screen_capturer/screen_capturer_dxgi.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/dxgi_nv12_frames.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/cursor_bitmap_renderer.cpp",

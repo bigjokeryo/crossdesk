@@ -16,6 +16,7 @@
 #include "display_label.h"
 #include "dxgi_cursor_state.h"
 #include "dxgi_nv12_frames.h"
+#include "nv12_convert.h"
 #include "hdr_capture.h"
 #include "libyuv.h"
 #include "rd_log.h"
@@ -501,10 +502,10 @@ HRESULT ScreenCapturerDxgi::ConvertFrame(ID3D11Texture2D* staging, int frame_mon
   nv12_width_ = even_width;
   nv12_height_ = even_height;
 
-  const int converted =
-      libyuv::ARGBToNV12(pixels, stride, destination, even_width,
-                         destination + even_width * even_height, even_width,
-                         even_width, even_height);
+  const int converted = ConvertBgraToNv12Parallel(
+      pixels, stride, even_width, even_height, destination, even_width,
+      destination + static_cast<size_t>(even_width) * even_height, even_width,
+      nv12_convert_threads_);
 
   d3d_context_->Unmap(staging, 0);
   if (converted != 0 && out_frame != nullptr && *out_frame != nullptr) {
