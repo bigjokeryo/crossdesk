@@ -120,14 +120,23 @@ foreach ($line in $lines) {
         continue
     }
 
+    $m = [regex]::Match($line, 'ICE path usable: checks=(\d+) selected_pairs=(\d+)')
+    if ($m.Success) {
+        if ($null -eq $link) {
+            $link = [pscustomobject]@{ IceMs = -1; DtlsMs = -1; TotalMs = -1; Relay = $false }
+        }
+        $link | Add-Member -NotePropertyName 'Checks' -NotePropertyValue ([int]$m.Groups[1].Value) -Force
+        $link | Add-Member -NotePropertyName 'Pairs' -NotePropertyValue ([int]$m.Groups[2].Value) -Force
+        continue
+    }
+
     $m = [regex]::Match($line, 'Link setup: ice=(-?\d+)ms dtls=(-?\d+)ms total=(\d+)ms relay=([01])')
     if ($m.Success) {
-        $link = [pscustomobject]@{
-            IceMs   = [int]$m.Groups[1].Value
-            DtlsMs  = [int]$m.Groups[2].Value
-            TotalMs = [int]$m.Groups[3].Value
-            Relay   = $m.Groups[4].Value -eq '1'
-        }
+        if ($null -eq $link) { $link = [pscustomobject]@{} }
+        $link | Add-Member -NotePropertyName 'IceMs' -NotePropertyValue ([int]$m.Groups[1].Value) -Force
+        $link | Add-Member -NotePropertyName 'DtlsMs' -NotePropertyValue ([int]$m.Groups[2].Value) -Force
+        $link | Add-Member -NotePropertyName 'TotalMs' -NotePropertyValue ([int]$m.Groups[3].Value) -Force
+        $link | Add-Member -NotePropertyName 'Relay' -NotePropertyValue ($m.Groups[4].Value -eq '1') -Force
         continue
     }
 
@@ -188,7 +197,12 @@ if ($retrySwitches -gt 0) {
 if ($null -ne $link) {
     Write-Host '== link setup (last line) =='
     $route = if ($link.Relay) { 'relay' } else { 'direct' }
-    Write-Host ("  ice={0}ms dtls={1}ms total={2}ms route={3}" -f $link.IceMs, $link.DtlsMs, $link.TotalMs, $route)
+    if ($null -ne $link.PSObject.Properties['Checks']) {
+        Write-Host ("  hole punching: checks={0} selected_pairs={1} ({2})" -f $link.Checks, $link.Pairs, $route)
+    }
+    if ($link.TotalMs -ge 0) {
+        Write-Host ("  ice={0}ms dtls={1}ms total={2}ms route={3}" -f $link.IceMs, $link.DtlsMs, $link.TotalMs, $route)
+    }
 }
 
 if ($null -ne $firstFrame) {
