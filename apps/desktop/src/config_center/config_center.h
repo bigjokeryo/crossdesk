@@ -128,7 +128,16 @@ class ConfigCenter {
   // built-in heuristic, so an unset environment changes nothing. The knobs are
   // deliberately not persisted: they exist for A/B measurement of a live build.
   void ApplyTransportTuning(MiniRtcParams* params) const;
-  bool IsForceRelay() const;
+  // Short-GOP anchor (S1-A): a persisted key-frame period in seconds for
+  // desktop streaming. Zero keeps MiniRTC's built-in period; the value is
+  // converted to frames with the effective capture frame rate when the
+  // session starts, so no encoder rebuild is needed to change it.
+  int ScreenKeyframeIntervalSeconds() const {
+    return screen_keyframe_interval_s_.load();
+  }
+  // Returns 0 on success, -1 when the value could not be persisted. The
+  // caller must restart the stream for the new period to take effect.
+  int SetScreenKeyframeIntervalSeconds(int seconds);  bool IsForceRelay() const;
   bool IsEnableSrtp() const;
   std::string GetSignalServerHost() const;
   int GetSignalServerPort() const;
@@ -209,6 +218,7 @@ class ConfigCenter {
   std::atomic<bool> pause_video_when_minimized_{true};
   std::atomic<bool> swap_macos_ctrl_cmd_{false};
   std::atomic<int> mouse_sensitivity_percent_{100};
+  std::atomic<int> screen_keyframe_interval_s_{0};
   int legacy_wheel_sensitivity_percent_ = 100;
   std::map<std::string, int> device_wheel_sensitivity_;
   bool portable_service_prompt_suppressed_ = false;

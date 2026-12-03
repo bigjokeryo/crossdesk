@@ -65,6 +65,10 @@ bool IsValidInputSensitivity(std::int64_t percent) {
   return percent >= 10 && percent <= 500;
 }
 
+// Defined next to the transport-tuning helpers; declared here because Load()
+// needs it before that block.
+int ClampScreenKeyframeIntervalSeconds(int seconds);
+
 int ReadStartingBitrate(const CSimpleIniA& ini, const char* section,
                         const char* key, int fallback,
                         std::vector<ConfigCenter::StartingBitrateCorrection>* invalid = nullptr) {
@@ -261,6 +265,8 @@ int ConfigCenter::Load(LoadMode mode) {
 #endif
   privacy_black_screen_.store(ini_->GetBoolValue(section_, "privacy_black_screen", false));
   mute_local_audio_.store(ini_->GetBoolValue(section_, "mute_local_audio", false));
+  screen_keyframe_interval_s_.store(ClampScreenKeyframeIntervalSeconds(
+      static_cast<int>(ini_->GetLongValue(section_, "screen_keyframe_interval_s", 0))));
   lock_on_disconnect_.store(
       ini_->GetBoolValue(section_, "lock_on_disconnect", false));
   trusted_devices_only_.store(
@@ -378,6 +384,8 @@ int ConfigCenter::Save() {
   ini_->SetBoolValue(section_, "desktop_realtime_rate_control", desktop_realtime_rate_control_.load());
   ini_->SetLongValue(section_, "video_encode_format",
                     static_cast<long>(video_encode_format_));
+  ini_->SetLongValue(section_, "screen_keyframe_interval_s",
+                    ScreenKeyframeIntervalSeconds());
   ini_->SetLongValue(section_, "turn_mode", static_cast<long>(turn_mode_));
   ini_->SetLongValue(section_, "direct_start_bitrate_bps", direct_start_bitrate_bps_);
   ini_->SetLongValue(section_, "relay_start_bitrate_bps", relay_start_bitrate_bps_);
@@ -580,6 +588,16 @@ int ConfigCenter::MirrorHostIpPolicy(bool only) {
   UsePersistedHostIpPolicy(only);
   if (ini_->GetBoolValue(section_, "ip_direct_only", false) == only) return 0;
   return StoreValues({{"ip_direct_only", only ? "true" : "false"}});
+}
+
+int ConfigCenter::SetScreenKeyframeIntervalSeconds(int seconds) {
+  const int clamped = ClampScreenKeyframeIntervalSeconds(seconds);
+  if (screen_keyframe_interval_s_.load() == clamped) return 0;
+  if (StoreValues({{\"screen_keyframe_interval_s\", std::to_string(clamped)}}) != 0) {
+    return -1;
+  }
+  screen_keyframe_interval_s_.store(clamped);
+  return 0;
 }
 
 int ConfigCenter::SetDesktopRealtimeRateControl(bool enabled) {
@@ -995,12 +1013,39 @@ int ReadTransportOverride(const char* name) {
   return static_cast<int>(parsed);
 }
 
+// The short-GOP anchor trades a periodic key-frame spike for a bounded freeze
+// after a loss. Two seconds is the shortest period whose spike still fits the
+// bitrate budget; five seconds is the longest the S1-A acceptance allows.
+int ClampScreenKeyframeIntervalSeconds(int seconds) {
+  if (seconds <= 0) return 0;
+  if (seconds < 2) return 2;
+  if (seconds > 5) return 5;
+  return seconds;
+}
+
 }  // namespace
 
 void ConfigCenter::ApplyTransportTuning(MiniRtcParams* params) const {
   if (params == nullptr) return;
-  params->keyframe_interval_frames =
+  // The environment override wins so a build can be measured without touching
+  // the persisted configuration. Otherwise a configured short-GOP anchor turns
+  // seconds into frames using the capture rate the session is about to use.
+  int keyframe_interval_frames =
       ReadTransportOverride("CROSSDESK_TRANSPORT_KEYFRAME_INTERVAL");
+  if (keyframe_interval_frames <= 0) {
+    const int seconds = ScreenKeyframeIntervalSeconds();
+    if (seconds > 0) {
+      const int frames_per_second =
+          params->video_frame_rate > 0 ? params->video_frame_rate : 60;
+      keyframe_interval_frames = seconds * frames_per_second;
+    }
+  }
+  params->keyframe_interval_frames = keyframe_interval_frames;
+  if (keyframe_interval_frames > 0) {
+    LOG_INFO("Screen key-frame anchor: interval_frames={} source={}", keyframe_interval_frames,
+             ReadTransportOverride("CROSSDESK_TRANSPORT_KEYFRAME_INTERVAL") > 0 ? "environment"
+                                                                              : "config");
+  }
   params->nack_max_retries =
       ReadTransportOverride("CROSSDESK_TRANSPORT_NACK_MAX_RETRIES");
   params->frame_assembly_timeout_ms =

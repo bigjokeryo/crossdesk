@@ -14,6 +14,7 @@
 > 9. **第六轮（v6 → v7，文档与代码对齐）**：把 §4.2 S1 的行号锚点全部改写为当前树实况（`IsH264KeyFrame` 在 `:52`、放弃在 `:1460-1462`、置位在 `:1508`、丢 delta 在 `:1422-1431`、放行判定在 `:1432-1433`）；把"同步点信号走 SDP / 应用层信令"的旧描述改回已选定的 **RTP 头扩展**（并说明因此不再需要 `libs/wire` 版本协商）；旋钮计数 8 → **9**（补 `recovery_epoch_extension`）；S2 的"等放弃 ≥350 ms"标注为旧公式、配对公式现行 150-600 ms；新增**「已落地但未验证」清单**（两字节扩展从未上过真实链路、epoch 目前只挂帧不参与放行、S1-B1 单测未写）。
 > 10. **第七轮（v7 → v8，给清单第 1 条补证据）**：`minirtc/tests/` 没有任何构建入口，所谓"有测试目录"并不等于能跑；本轮新增 `minirtc_recovery_epoch_test`（xmake target，`set_default(false)`）+ `tests/rtp_packet/recovery_epoch_test.cpp`，23 条断言全过；写用例时暴露并修掉一个真实缺陷——两字节扩展的填充是**字节级**的，原实现只在 `id==0 && len==0` 时前进一字节，遇到单字节 `0x00` 填充会把下一字节当长度误读，已改为 `if (id == 0) { ++offset; continue; }`（RFC 5285 §4.3）。仍未验证：没有抓过真实报文，闭环只覆盖"自写端 ↔ 自读端"。
 > 11. **第八轮（v8 → v9，S3 spike gate 实跑：否定结论）**：`enableIntraRefresh` 在 ULL + CBR + 1080p60 包络下初始化成功、`idrPeriod` 也确实生效，但三个开启变体与关闭组的帧字节与 `intraMBCount` **无可区分差异**（差 <1%），且 `intraMBCount` 在关闭组也报 ~7600/8160（与 2.7 KB 帧长矛盾 ⇒ 该字段在本机不可信）。**S3 门禁按未通过处理、暂不排实现**；两条 intra-MB 度量（`LOCK_BITSTREAM::intraMBCount`、`nvEncGetEncodeStats`）在本机均不可用（后者 90 帧全部查询失败）。随后补做**解码侧判据**并定案：NVENC 编 60 帧、整帧丢第 10 帧、openh264 解码比对 PSNR，`ir=off` 与 `ir=on(period=20)` 的逐帧轨迹**完全一致**（17.7 dB 平均、50 帧无一帧恢复）⇒ intra-refresh 根本没生效，S3 的 NVENC 路径判死；剩 S1-A 短 GOP + 按需 IDR 或换注入点（逐帧 `NV_ENC_PIC_FLAG_FORCEINTRA`）。
+> 12. **第九轮（v9 → v10，S1-A 短 GOP 锚落地）**：S3 判死后 S1-A 是唯一兜底，但代码里没有产品侧可配的短 GOP——只有环境变量。本轮新增持久化配置 `screen_keyframe_interval_s`（2-5 s 钳制，0 保持默认），`ApplyTransportTuning()` 把它换算成帧数并打日志；链路端到端核实（`MiniRtcParams.keyframe_interval_frames` → `minirtc_inner.cpp:79` → `ice_transport_controller.cpp:115-117`）。局限：改值需重连会话，且暂无 UI 入口。
 
 ## 1. 结论摘要
 
@@ -144,6 +145,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 - 实施（按改动量递增，建议 A 先落地、B 随后）：
   - **A. 短 GOP 作同步锚（必做）**：`key_frame_interval_` 由 3000 帧改为 2-5 s 对应的帧数，使任何情况下冻结上界可控。代价是每个 GOP 一个中等尖峰，需 S3 一起摊薄。
+    - **落地状态（2026-12-04，S1-A 已实现）**：新增持久化配置 `screen_keyframe_interval_s`（`Settings` 段；0 = 保持 3000 帧默认，非 0 钳到 **2-5 s**），`ConfigCenter::Load/Save` 读写、`SetScreenKeyframeIntervalSeconds()` 写盘；`ApplyTransportTuning()` 负责换算——`CROSSDESK_TRANSPORT_KEYFRAME_INTERVAL` 环境变量优先（便于 A/B），否则 `seconds × video_frame_rate`（会话尚未设帧率时按 60 兜底），并打一条 `Screen key-frame anchor: interval_frames=... source=config|environment` 便于现场核对。链路已核实：`MiniRtcParams.keyframe_interval_frames` → `minirtc_inner.cpp:79` → `PeerConnectionParams.transport_tuning` → `ice_transport_controller.cpp:115-117` `media_config_.key_frame_interval`。**局限**：编码器在建会话时读取该值，改配置需重连；`screen_keyframe_interval_s` 暂无设置界面入口，只能改 `config.ini`。
   - **B. 接受非 IDR 同步点（S3 的真正前置）**：新增"refresh 完成帧"判定——编码端把刷新周期/位置（intra-refresh 的 `intraRefreshPeriod/Cnt`，或 LTR 的 marking 序号）下发给接收端；**下发方式已定为 RTP 头扩展**（评审见本节"S1-B 线上信号方案评审"，SDP 属性与 SCTP 旁路均被否决），`:1432-1433` 的放行条件从 `is_keyframe` 泛化为 `is_keyframe || is_sync_point`。
   - **C. LTR marking 反馈（可选）**：`ENCODER_LTR_MARKING_FEEDBACK` 自带"可作恢复参考"语义，最优雅但依赖 S3 的编码侧改造，不单独做。
 - 兼容性：**不涉及 SDP 与 `libs/wire` 版本协商**——同步点信号走 RTP 头扩展，未识别 id 的扩展对浏览器与旧对端都是忽略语义，Web 客户端 jitter buffer 行为不受影响；开关默认关闭时线上字节逐字节不变。
@@ -465,3 +467,16 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | 定案 | **NVENC intra-refresh 在 MiniRTC 当前配置下不可用，S3 该路径判死**。后续只有 (a) S1-A 短 GOP + 按需 IDR（已排期，兜底）或 (b) 换注入点（逐帧 `NV_ENC_PIC_FLAG_FORCEINTRA` / fork wels），后者成本超 P1 |
 | 附带产物 | 解码回放闭环（编码 → 丢帧 → 解码 → PSNR）可直接复用于 S1-B2 的"丢包后多少帧恢复"验收 |
 | 附带产物 | `tests/nvenc/intra_refresh_spike.cpp` + target `minirtc_nvenc_intra_refresh_spike`；只读钩子 `NvEncoder::GetLastIntraMbCount()` 与 `NvEncoder::GetEncodeStats()`（供日后换驱动/换卡复测） |
+
+## 第九轮（v9 → v10，S1-A 短 GOP 锚）
+
+触发：第八轮把 S3 的 NVENC 路径判死后，§4.2 S1-A 成为唯一兜底，但代码里只有环境变量，没有产品侧可配的短 GOP 周期。
+
+| 事项 | 结论 |
+| --- | --- |
+| 新增配置 | `screen_keyframe_interval_s`（`Settings` 段，`ConfigCenter::Load/Save` + `SetScreenKeyframeIntervalSeconds()`）：0 = 保持 3000 帧默认，非 0 钳到 **2-5 s** |
+| 换算 | `ApplyTransportTuning()`：环境变量 `CROSSDESK_TRANSPORT_KEYFRAME_INTERVAL` 优先，否则 `seconds × video_frame_rate`（帧率未设时按 60 兜底），并打 `Screen key-frame anchor: interval_frames=... source=config\|environment` |
+| 链路核实 | `MiniRtcParams.keyframe_interval_frames` → `minirtc_inner.cpp:79` → `PeerConnectionParams.transport_tuning` → `ice_transport_controller.cpp:115-117` `media_config_.key_frame_interval`（不是"写了但没人读"） |
+| 局限 | 编码器建会话时读取，改值需重连；无设置界面入口，只能改 `config.ini` |
+| 验证 | `xmake -y -j 12 crossdesk` → ok 48.1s（含 config_center 重编与链接）；端到端未实跑（需要一次真实会话看日志） |
+| 踩坑 | 编辑工具会把 CRLF 工作副本整文件改写，`config_center.cpp` 一度出现 1140/1088 的假 diff；已用 .NET 写回 LF，最终 numstat 68/6 |
