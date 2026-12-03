@@ -103,12 +103,19 @@ foreach ($line in $lines) {
         continue
     }
 
-    $m = [regex]::Match($line, 'Awaiting keyframe: samples=(\d+) max_ms=(\d+) over_2s=(\d+) buckets\[[^\]]*\]=(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)')
+    $wm = [regex]::Match($line, 'Awaiting keyframe window: p50_ms=(\d+) p95_ms=(\d+) samples=(\d+)')
+if ($wm.Success) {
+    $awaitP50 = [int]$wm.Groups[1].Value
+    $awaitP95 = [int]$wm.Groups[2].Value
+}
+$m = [regex]::Match($line, 'Awaiting keyframe: samples=(\d+) max_ms=(\d+) over_2s=(\d+) buckets\[[^\]]*\]=(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)')
     if ($m.Success) {
         $keyframe = [pscustomobject]@{
             Samples = [int]$m.Groups[1].Value
             MaxMs   = [int]$m.Groups[2].Value
             Over2s  = [int]$m.Groups[3].Value
+            P50Ms   = $awaitP50
+            P95Ms   = $awaitP95
             Buckets = @(
                 [int]$m.Groups[4].Value, [int]$m.Groups[5].Value, [int]$m.Groups[6].Value, [int]$m.Groups[7].Value
                 [int]$m.Groups[8].Value, [int]$m.Groups[9].Value, [int]$m.Groups[10].Value, [int]$m.Groups[11].Value
@@ -211,6 +218,9 @@ if ($null -ne $keyframe) {
     Write-Host '== receiver waiting for a key frame (last line) =='
     Write-Host ("  samples={0} max_ms={1} over_2s={2}" -f $keyframe.Samples, $keyframe.MaxMs, $keyframe.Over2s)
     Write-Host ("  buckets <50/<100/<200/<500/<1s/<2s/<5s/>=5s: {0}" -f ($keyframe.Buckets -join ','))
+if ($keyframe.P95Ms -ge 0) {
+    Write-Host ("  p50_ms={0} p95_ms={1}" -f $keyframe.P50Ms, $keyframe.P95Ms)
+}
 }
 
 if ($retrySwitches -gt 0) {

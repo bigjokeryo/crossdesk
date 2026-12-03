@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v29，2026-12 第二十八轮"代次切换计时"后）变更摘要**
+> **本版（v30，2026-12 第二十九轮"等关键帧的 P95"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -32,6 +32,7 @@
 > 27. **第二十六轮（v26 → v27，候选类型汇总）**：`ICE candidates ready: local … | remote …` 按 host/srflx/prflx/relay 计数，补齐"试了哪些"的上一级问题——"双方各自给了哪些"。
 > 28. **第二十七轮（v27 → v28，代次铺满全帧）**：代次从"只打关键帧"改为"每帧都打、关键帧才自增"，接收侧在放行时比较并打 `Recovery epoch N released`；放行判定仍只认 IDR，先拿证据。
 > 29. **第二十八轮（v28 → v29，代次切换计时）**：`Recovery epoch N released` 追加 `waited_ms`，脚本报 `avg_wait_ms`；"换 IDR 要等多久"从感觉变成数字。
+> 30. **第二十九轮（v29 → v30，等关键帧的 P95）**：接收侧保留最近 64 次等待时长，日志追加 p50/p95；S1 验收里"P95 ≤ 2 s"从此可直接读出。
 
 ## 1. 结论摘要
 
@@ -352,7 +353,7 @@ S0 之后打点已经散在十一处，但要回答"这一轮到底慢在哪"得
 | `Send egress frame age: channel=… avg_ms=… p95_ms=…` | 采集到出网的总帧龄，按通道，另给出峰值 | 发布构建 + 有活动会话（S0-B） |
 | `DXGI capture path: … gpu_percent=… convert_avg_us=… rotate_avg_us=… cursor_avg_us=… nv12_avg_us=… map_miss_percent=…` | 采集段是 GPU 直通还是 CPU 中转，各段多少 | 采集在跑（E1-c） |
 | `NVENC upload: avg_us=…` | 纹理上传段 | 只在 `USE_CUDA=1` 的构建里有 |
-| `Awaiting keyframe: … max_ms=… over_2s=… buckets[...]` | 丢包后等了多久关键帧（S1/S2 的判据） | 发生过恢复（S1 打点） |
+| `Awaiting keyframe: … max_ms=… over_2s=… buckets[...]` + `Awaiting keyframe window: p50_ms=… p95_ms=…` | 丢包后等了多久关键帧（S1/S2 的判据）。窗口行给最近 64 次的 p50/p95——分桶只给边界，P95 要分布内的位置 | 发生过恢复（S1 打点） |
 | `Recovery retry budget: retries=… schedule=… rtt_ms=…` | 自适应重试在切换档位 | 开了 `adaptive_recovery_retries`（S2） |
 | `Recovery hard deadline clamps the retry schedule` | 截止把重试表截短了（说好的 4 次只发得出 3 次） | 同上 |
 | `Recovery epoch N released (previous=…, keyframe=…, waited_ms=…)` | 丢包放弃之后，携带新代次的关键帧究竟有没有到、隔了多久——S1-B2 的直接证据。`waited_ms` = 进入等关键帧到新代次帧放行的时长，-1 表示当时不在等待；脚本对 ≥0 的样本报 `avg_wait_ms` | 开了 `recovery_epoch_extension` 且发生过代次切换（S1-B2 打点） |
@@ -731,3 +732,13 @@ S0 之后打点已经散在十一处，但要回答"这一轮到底慢在哪"得
 | 为什么放行前取 | `RecordAwaitingKeyframeCleared` 会把 `awaiting_started_ms_` 置 -1，取早了才是有效值 |
 | 验证 | `minirtc` ok 16.4s；合成日志（250/110/无等待三条）→ `changes=3 avg_wait_ms=180`，与手算一致 |
 | 未覆盖 | 只有"平均"，没有 P95；要出 P95 得让接收侧保留一个环形缓冲（下一步） |
+
+### 第二十九轮（v29 → v30，等关键帧的 P95）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | 分桶只说明"落在哪个区间"，S1 验收要的是 P95 这个点 |
+| 做法 | 接收侧加 64 样本环形缓冲 `awaiting_recent_`，每 10 s 的日志后追加 `Awaiting keyframe window: p50_ms p95_ms`（只在打日志时排序计算） |
+| 样本量取舍 | 64 条 ≈ 10 分钟会话里足够便宜，窗口满后覆盖最旧，不随会话增长 |
+| 验证 | `minirtc` ok 16.3s；合成日志两行 → `p50_ms=140 p95_ms=880` 正确解析打印 |
+| 未覆盖 | 覆盖式窗口会丢掉跨窗口的长尾；脚本按行取最后一次 |
