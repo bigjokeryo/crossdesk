@@ -77,6 +77,11 @@ class DxgiNv12Frames {
       const CursorBitmap& bitmap);
   bool CursorCompositeAvailable() const { return cursor_compositor_ready_; }
   ID3D11Texture2D* CleanDesktop() const { return source_.Get(); }
+  // Re-runs the conversion on the copy taken by the last Convert() with a new
+  // cursor placement, so a pointer moving over an unchanged desktop does not
+  // force another read back to the CPU.
+  Microsoft::WRL::ComPtr<DxgiNv12Frame> Recomposite(
+      const CursorCompositePlan& plan, const CursorBitmap& bitmap);
 
  private:
   friend class DxgiNv12Frame;
@@ -85,6 +90,9 @@ class DxgiNv12Frames {
                                                 UINT width, UINT height,
                                                 const CursorCompositePlan* plan,
                                                 const CursorBitmap* bitmap);
+  Microsoft::WRL::ComPtr<DxgiNv12Frame> BltFromSource(
+      ID3D11Texture2D* texture, const CursorCompositePlan* plan,
+      const CursorBitmap* bitmap);
   bool Init(const D3D11_TEXTURE2D_DESC& desc, UINT width, UINT height);
   std::shared_ptr<DxgiNv12Scaler> scaler_;
   UINT source_width_ = 0, source_height_ = 0;

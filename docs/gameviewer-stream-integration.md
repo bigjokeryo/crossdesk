@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v20，2026-12 第十九轮"GPU 路径适用边界"后）变更摘要**
+> **本版（v21，2026-12 第二十轮"光标-only 帧的 GPU 重合成"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -23,6 +23,7 @@
 > 18. **第十七轮（v17 → v18，构建口径与上传段计时）**：默认 `USE_CUDA=false`，本机 `minirtc` 根本不编译 NVENC 源，只有 CI 发布构建带 `--USE_CUDA=true`——E1/S3 的 NVENC 结论适用范围因此被限定；同时给 `NvEncoderD3D11::Upload` 补了 `avg_us` 打点。
 > 19. **第十八轮（v18 → v19，日志读法）**：新增 `scripts/latency_report.ps1`，把 S0/S1/S2/E1 的六种打点行收成一段输出；补 §4.5 的"读法"表（含 `samples × 帧率` 的对照法），并修正第九轮误用的二级标题。
 > 20. **第十九轮（v19 → v20，GPU 路径的适用边界）**：GPU 直通路径补上 HDR 条件（原先只排除旋转），HDR 输出改为打日志并回落 CPU 路径——否则 HDR 屏会把未做色调映射的画面直接编码出去。
+> 21. **第二十轮（v20 → v21，光标-only 帧的 GPU 重合成）**：指针在未变化的桌面上移动时不再整帧回读——`Recomposite()` 复用上一帧的桌面副本，只重画光标并重新 Blt；失败才回落到回读。
 
 ## 1. 结论摘要
 
@@ -143,6 +144,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - **构建口径（会改变结论的适用范围，2026-12-04 实测）**：默认 `xmake f` 下 `USE_CUDA=false`（`apps/desktop/xmake/options.lua:13`），`minirtc` 目标**不编译** `src/media/nvcodec/*.cpp`（`deps/submodules/minirtc/xmake.lua:299-308`），于是本机默认构建走 `WmfVideoEncoder`（`video_encoder_factory.cpp:68`），而 CI 的 Windows/macOS 发布构建显式带 `--USE_CUDA=true`（`.github/workflows/build-windows.yml:120`、`build.yml:493`）。这一条同时意味着：E1 的零拷贝链路（`nv_encoder_d3d11.cpp`）与 S3 的全部 NVENC 结论**只在发布口径（USE_CUDA=1）成立**；本机若要复现，需 `xmake f --USE_CUDA=true`，否则只能编 spike target（它就是显式 `add_files` 了这几个源）。
   - **落地状态（上传段计时，2026-12-04）**：`NvEncoderD3D11::Upload` 每帧给 `UpdateSubresource` 计时，5 s 打一行 `NVENC upload: avg_us=… samples=…`，把"回读 + 上传"里最后一段没量过的补上。它只在 `USE_CUDA=1` 的构建里存在——本机验证走 `minirtc_nvenc_intra_refresh_spike`（该 target 显式编译这几个源），`build ok` 2.1 s。
    - **落地状态（E1-c 几何层，2026-12-04）**：第 ① 项的坐标层已抽出并可测——`apps/desktop/src/platform/windows/screen_capturer/cursor_composite_rect.h` 提供 `CursorImageMetrics()`（单色光标高度折半、热点读取）与 `PlanCursorComposite()`（虚拟屏幕坐标 → 纹理像素、热点平移、四边裁剪、越界返回不合成）。用例 `apps/desktop/tests/cursor_composite_rect_test.cpp`（32 条断言，覆盖负原点副屏、左右边缘裁剪、跨屏跳过、隐藏/空句柄、零尺寸纹理），`all 32 checks passed`。**着色器绘制与 D3D 资源管理未接**，仍需真机；HDR/旋转未适配。光标位图光栅化已抽出：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 32-bpp BGRA（单色光标无 alpha，改用 `DI_MASK` 掩码恢复透明度），用例 `cursor_bitmap_renderer_test` 19 条断言（颜色序 BGRA、彩色光标不透明、单色掩码透明/不透明两侧、隐藏与零尺寸拒绝、按图标自身尺寸渲染）全部通过。
+  - **落地状态（E1-c 光标-only 帧不再回读，2026-12-04）**：`deliver_cached` 遇到"桌面没变、只有光标动了"时，原先是把 `CleanDesktop()`（上一帧的干净桌面副本）整帧回读到 CPU 再合成光标。现在先试 GPU 重合成：`DxgiNv12Frames::Recomposite(plan, bitmap)` 复用 `source_` 里那份桌面副本，只重画光标并重新 `VideoProcessorBlt`，成功就 `publish` 并返回，一次 CPU 读回都不发生；失败（合成不可用、plan 越界、目标槽仍被异步消费者占用）才回落到原来的回读路径。为此把 `Convert` 拆成"取桌面副本 + `BltFromSource`"，两处共用同一段 slot/合成/Blt 逻辑，行为差异只有 `CopyResource` 那一步。
   - **落地状态（E1-c 的适用边界，2026-12-04）**：GPU 直通路径只在"未旋转 + SDR"时建起来——`screen_capturer_dxgi.cpp:339-346` 原本已排除旋转输出，本次补上 HDR 条件（`hdr_white_scale_ <= 0`）并打一行 `DXGI: HDR output, capture stays on the CPU path`。理由是旋转靠 CPU 的 `libyuv::ARGBRotate`、HDR 靠 `HdrToneMapper`，两者都只存在于回读路径，而 `DxgiNv12Frames` 对它们一无所知（全文件无 HDR 字样，色彩空间在 `Init()` 里写死为 SDR 的 RGB/YUV 组合）。HDR 开关切换时 `ReleaseDuplication()` 会重建采集，所以"从 SDR 切到 HDR"会自动落回 CPU 路径，不需要额外状态机。
   - `intel_demand_->PrefersCpu()` 核实结论：它不是 Intel 专用开关，而是 minirtc 的 CPU 消费者反馈通道（`DxgiNv12Frame::Readback` 会 `RequestCpuFrames()`，2 秒内回落到 CPU 路径），**应保留**，审计第 ④ 项结案。
 
@@ -625,3 +627,13 @@ S0 之后打点已经散在五处，但要回答"这一轮到底慢在哪"得同
 | 后果 | HDR 显示器 + NVIDIA（`USE_CUDA=1`）或 Intel 时，GPU 直通会把未做色调映射的桌面直接送编码器 ⇒ 颜色发白/过曝，且这条路径默认是开着的 |
 | 修复 | 增加 `hdr_white_scale_ <= 0` 条件，HDR 一律回落到 CPU 路径并打 `DXGI: HDR output, capture stays on the CPU path`；HDR 开关切换经 `ReleaseDuplication()` 重建，无需额外状态 |
 | 验证 | `xmake -y -j 12 crossdesk` → build ok 53.4s；无 HDR 屏可实测，逻辑为"条件收紧"，非 HDR 路径行为不变 |
+
+### 第二十轮（v20 → v21，光标-only 帧的 GPU 重合成）
+
+| 事项 | 结论 |
+| --- | --- |
+| 背景 | E1 最后一项"光标移动仍需 CPU 回读"：`deliver_cached` 在 `LastPresentTime == 0`（只有指针更新）时会把 `CleanDesktop()` 回读整帧，1080p 约 4-8 ms CPU，而移动光标是远程控制里最频繁的动作 |
+| 做法 | `DxgiNv12Frames` 拆出 `BltFromSource(texture, plan, bitmap)`，新增 `Recomposite(plan, bitmap)`：不取新桌面副本，直接在 `source_` 上重画光标并重新 Blt；`Convert` 退化为"校验 + `CopyResource` + `BltFromSource`" |
+| 效果 | 光标移动不再触发 `Map`/`ARGBToNV12`/memcpy；失败路径（合成器不可用、目标槽被占用）仍回落到原回读，行为向后兼容 |
+| 验证 | `xmake -y -j 12 crossdesk` → build ok 53.3s；无 D3D 单测覆盖（需真实设备 + 视频处理器），真机行为待实测 |
+| 前提 | 只在 `CROSSDESK_GPU_CURSOR=1` 且直通路径可用（未旋转、SDR、Intel 或 `USE_CUDA=1` 的 NVIDIA）时生效 |

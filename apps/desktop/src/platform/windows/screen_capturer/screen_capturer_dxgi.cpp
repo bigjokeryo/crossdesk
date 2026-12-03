@@ -787,6 +787,29 @@ void ScreenCapturerDxgi::CaptureLoop() {
       if (!redraw && !need_cpu && std::chrono::steady_clock::now() - last_delivery < interval)
         return;
       if (cached_gpu && ((redraw && cursor.draw) || need_cpu)) {
+        // A pointer that moved over an unchanged desktop only needs the
+        // cursor re-drawn on the copy taken last time, not a read back.
+        if (!need_cpu && redraw && cursor.draw &&
+            gpu_frames_->CursorCompositeAvailable()) {
+          D3D11_TEXTURE2D_DESC clean_desc{};
+          gpu_frames_->CleanDesktop()->GetDesc(&clean_desc);
+          const auto& display = display_info_list_[frame_monitor];
+          const auto plan = PlanCursorComposite(
+              display.left, display.top, static_cast<int>(clean_desc.Width),
+              static_cast<int>(clean_desc.Height), cursor.info);
+          CursorBitmap bitmap;
+          if (plan.composite &&
+              RenderCursorBitmap(cursor.info, plan.image_width,
+                                 plan.image_height, &bitmap)) {
+            auto recomposed =
+                gpu_frames_->Recomposite(plan, bitmap);
+            if (recomposed) {
+              cached_gpu = recomposed;
+              publish(cursor, cursor.already_embedded, true);
+              return;
+            }
+          }
+        }
         if (!QueueReadback(gpu_frames_->CleanDesktop(), cached_cursor.already_embedded)) return;
         cached_gpu.Reset();
         cached_frame_valid = false;

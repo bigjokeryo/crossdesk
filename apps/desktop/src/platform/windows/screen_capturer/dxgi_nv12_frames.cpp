@@ -243,11 +243,28 @@ ComPtr<DxgiNv12Frame> DxgiNv12Frames::Convert(ID3D11Texture2D* texture,
         "conversion");
     return {};
   }
+  if (source_) context_->CopyResource(source_.Get(), texture);
+  return BltFromSource(texture, plan, bitmap);
+}
+
+ComPtr<DxgiNv12Frame> DxgiNv12Frames::Recomposite(
+    const CursorCompositePlan& plan, const CursorBitmap& bitmap) {
+  if (disabled_ || !processor_ || !source_ || !input_ ||
+      !cursor_compositor_ready_ || !plan.composite)
+    return {};
+  // The desktop copy is still the one the last Convert() took, and the cursor
+  // is drawn into a different target, so nothing has to be re-read.
+  return BltFromSource(nullptr, &plan, &bitmap);
+}
+
+ComPtr<DxgiNv12Frame> DxgiNv12Frames::BltFromSource(
+    ID3D11Texture2D* texture, const CursorCompositePlan* plan,
+    const CursorBitmap* bitmap) {
   for (auto& slot : slots_) {
     if (!slot) {
       slot.Attach(new DxgiNv12Frame);
-      if (!slot->Init(device_.Get(), video_.Get(), enumerator_.Get(), width,
-                      height)) {
+      if (!slot->Init(device_.Get(), video_.Get(), enumerator_.Get(),
+                      source_width_, source_height_)) {
         disabled_ = true;
         LOG_WARN("DXGI: shared NV12 output unavailable; using CPU conversion");
         return {};
@@ -262,7 +279,6 @@ ComPtr<DxgiNv12Frame> DxgiNv12Frames::Convert(ID3D11Texture2D* texture,
       continue;
     ComPtr<ID3D11VideoProcessorInputView> view = input_;
     if (source_) {
-      context_->CopyResource(source_.Get(), texture);
       if (plan && plan->composite && bitmap && cursor_compositor_ready_ &&
           source_view_) {
         // A failed cursor draw only loses the pointer for this frame; falling
@@ -299,5 +315,4 @@ ComPtr<DxgiNv12Frame> DxgiNv12Frames::Convert(ID3D11Texture2D* texture,
   }
   return {};
 }
-
 }  // namespace crossdesk
