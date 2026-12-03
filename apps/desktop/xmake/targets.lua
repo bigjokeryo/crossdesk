@@ -242,6 +242,16 @@ function setup_targets()
         add_includedirs("apps/desktop/src/platform/windows/screen_capturer")
         add_files("apps/desktop/tests/cursor_composite_rect_test.cpp")
 
+    -- GDI rasterisation of the cursor into a BGRA buffer: the GPU compositor
+    -- samples exactly these bytes, so alpha recovery for monochrome cursors is
+    -- checked here rather than in a live session.
+    target("cursor_bitmap_renderer_test")
+        set_kind("binary")
+        set_default(false)
+        add_includedirs("apps/desktop/src/platform/windows/screen_capturer")
+        add_files("apps/desktop/tests/cursor_bitmap_renderer_test.cpp",
+            "apps/desktop/src/platform/windows/screen_capturer/cursor_bitmap_renderer.cpp")
+
     target("windows_manifest_resource_test")
         set_kind("binary")
         set_default(false)
