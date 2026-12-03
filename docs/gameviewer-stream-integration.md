@@ -108,6 +108,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 - 顺带验证免费猜想：直连 burst 40→5-10 ms，看 `delay_p95_ms` 与 IDR 大帧能否单帧发完。注意此参数不影响总发送时间，只改变排队形状，主要收益在**缩短与关键帧抢占并发的排队延迟**。
 - 口径：P50/P95 分段表 + 弱网（`netem` 100 ms/2%/抖动）三件套（见 §5），作为后续每阶段的唯一对照。
 - **落地状态（S0-A 参数化，已完成）**：新增 `src/api/transport_tuning.h` 的 `minirtc::TransportTuning`（七字段，全 0 = 保留内置启发式），经 `MiniRtcParams.transport_tuning` → `PeerConnectionParams` → `ConnectionInfo` → `IceTransport::SetLocalCapabilities` → `IceTransportController` → `VideoChannelReceive`/`RtpVideoReceiver` 全链路下发；`NackRequester::SetMaxRetries` 单独下发。同时支持 `[transport]` INI 段同名键与桌面端 `CROSSDESK_TRANSPORT_*` 环境变量（`ConfigCenter::ApplyTransportTuning`，不持久化）。已接入的七个旋钮：`keyframe_interval_frames`、`nack_max_retries`、`frame_assembly_timeout_ms`、`soft_recovery_deadline_ms`、`hard_recovery_deadline_ms`、`pacer_burst_interval_ms`、`pacer_queue_time_limit_ms`。soft/hard 在应用处强制 `hard >= soft`；默认值路径与改动前逐字节等价，可安全合入。
+- **落地状态（S0-B 发送侧尺子，已完成）**：`VideoChannelSend::OnSentRtpPacket`（pacer 真正发出之后）按帧采样一次 `now - capture_time`，10 s 窗口输出 `Send egress frame age: channel=… avg_ms=… p95_ms=… samples=…`（`LOG_INFO`，Release 版可见，不依赖 `SPDLOG_ACTIVE_LEVEL<=DEBUG`）。选这个断点的理由：它是整条发送链唯一"一次覆盖全部阶段"的位置——采集拷贝、编码排队、编码服务时间、pacer 等待全在里面；每帧只取一个样本，避免关键帧尾部包把分布拖偏；负值或 >3 s 按时钟跳变丢弃。它与接收侧 `video_latency.h` 的 `received→presented` 相减，即可把"我们自己的排队"与"网络+对端渲染"分开，是 S1/S2 对照的主指标。
 
 #### E1 采集→编码 D3D11 零拷贝链路核对（0.5-1 周，先审计后改）
 
