@@ -55,6 +55,8 @@ $link = $null
 $firstFrame = $null
 $epochChanges = 0
 $epochLast = $null
+$epochWaits = 0
+$epochWaitSamples = 0
 
 foreach ($line in $lines) {
     $m = [regex]::Match($line, 'Send egress frame age: channel=(\S+) avg_ms=([\d.]+) p95_ms=([\d.]+) samples=(\d+)')
@@ -169,9 +171,13 @@ foreach ($line in $lines) {
         continue
     }
 
-    $m = [regex]::Match($line, 'Recovery epoch (\d+) released \(previous=([^,]+), keyframe=([01])\)')
+    $m = [regex]::Match($line, 'Recovery epoch (\d+) released \(previous=([^,]+), keyframe=([01])(?:, waited_ms=(-?\d+))?\)')
     if ($m.Success) {
         $epochChanges++
+        if ($m.Groups[4].Success) {
+            $w = [int]$m.Groups[4].Value
+            if ($w -ge 0) { $epochWaits += $w; $epochWaitSamples++ }
+        }
         $epochLast = $m.Groups[0].Value
         continue
     }
@@ -216,6 +222,9 @@ if ($retrySwitches -gt 0) {
 if ($epochChanges -gt 0) {
     Write-Host '== recovery epochs released =='
     Write-Host ("  changes={0}" -f $epochChanges)
+    if ($epochWaitSamples -gt 0) {
+        Write-Host ("  avg_wait_ms={0}" -f [math]::Round($epochWaits / $epochWaitSamples))
+    }
     Write-Host ("  last: {0}" -f $epochLast)
 }
 
