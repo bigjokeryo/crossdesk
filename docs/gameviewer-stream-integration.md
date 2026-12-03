@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v23，2026-12 第二十二轮"发送侧首帧"后）变更摘要**
+> **本版（v24，2026-12 第二十三轮"建链段打点"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -26,6 +26,7 @@
 > 21. **第二十轮（v20 → v21，光标-only 帧的 GPU 重合成）**：指针在未变化的桌面上移动时不再整帧回读——`Recomposite()` 复用上一帧的桌面副本，只重画光标并重新 Blt；失败才回落到回读。
 > 22. **第二十一轮（v21 → v22，首帧第一段打点）**：接收侧记首个 RTP 包到第一帧交给解码器的耗时（`First frame: wire_to_frame`），S6 的首帧时间从此可以拆段归因。
 > 23. **第二十二轮（v22 → v23，发送侧首帧）**：记"首帧提交 → 编码完成"的冷启动耗时（`First frame: submit_to_encode`），首帧账本四段齐（建链/编码冷启动/线上/呈现）；顺带记下 Windows 编码器不写 `EncodedTimestamp` 这个坑。
+> 24. **第二十三轮（v23 → v24，建链段打点）**：`Link setup: ice=…ms dtls=…ms total=…ms relay=…`，首帧账本四段全部有读数；同时记下"dtls 会随断网清零、ice 不会"这个不对称。
 
 ## 1. 结论摘要
 
@@ -323,6 +324,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 - 可选：QUIC DataChannel 替代 KCP 观察项（`SetProcessGPUSchedulingPriority` 已归 E1/S7，此处不重复排期）。
 - **落地状态（首帧第一段打点，2026-12-04）**：`rtp_video_receiver.cpp` 在第一个 RTP 包到达时记下时刻，第一帧交给解码器时打一次 `First frame: wire_to_frame=…ms size=… keyframe=…`——这是"首帧时间"里**可归因于接收侧**的那一段（等关键帧 + 装配）。发送侧（采集→编码→出网）用 S0-B 的帧龄反推，中间的解码与呈现由桌面端 `video_latency.h` 的 `received→presented` 覆盖。三段合起来才是完整首帧账本；在此之前 S6 的验收只有"首帧时间 ↓"一个数，无法定位。
 - **落地状态（发送侧首帧，2026-12-04）**：`ice_transport_controller.cpp` 在 `StreamContext` 记首帧送入编码器的时刻，编码回调第一次触发时打 `First frame: submit_to_encode=…ms keyframe=…`——即**编码器冷启动**（首个 IDR 的编码耗时）那一段。与接收侧的 `wire_to_frame`、S0-B 的 `Send egress frame age`、桌面端 `received→presented` 拼起来，"首帧时间"第一次能被拆到段。注意 `EncodedFrame::EncodedTimestamp()` 在 Windows 编码器里没人写（只有 Android 写），所以不能靠帧自带时间戳反推，必须像这样在回调里取当前时刻。
+- **落地状态（建链段，2026-12-04）**：`ice_transport_controller.cpp` 在构造时记 `link_began_ms_`，ICE 首次 READY 记 `ice_ready_ms_`，DTLS 握手完成记 `dtls_ready_ms_`，传输首次可用时打一次 `Link setup: ice=…ms dtls=…ms total=…ms relay=…`。三段与首帧两段拼起来，S6 的"首帧慢"可以定位到建链、编码冷启动、线上还是呈现。
 
 #### E5 GPU 型号策略表（0.5 周）
 
@@ -661,3 +663,12 @@ S0 之后打点已经散在五处，但要回答"这一轮到底慢在哪"得同
 | 发现 | `EncodedFrame::EncodedTimestamp()` 在 Windows 编码器（NVENC/WMF）里从不赋值，只有 `android_media_codec.cpp` 会写 ⇒ 不能用帧时间戳差分，只能在回调里取时钟 |
 | 验证 | `minirtc` build ok 15.9s；`crossdesk` 见下轮记录 |
 | 未覆盖 | 首帧的"ICE/DTLS 建链"段仍无打点，只能靠会话日志时间戳差分 |
+
+### 第二十三轮（v23 → v24，建链段打点）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | 首帧账本四段里只剩"建链"没有读数；`first_packet_ms_` 只能给出"对端第一包何时到"，反推不出本端 ICE/DTLS 花了多久 |
+| 做法 | 构造时 `link_began_ms_`，`UpdateNetworkAvaliablity(true)` 首次记 `ice_ready_ms_`，`OnDtlsHandshakeDone` 记 `dtls_ready_ms_`，传输首次可用时打 `Link setup: ice/dtls/total/relay` |
+| 细节 | `dtls_ready_` 会在网络断开时被清零而 ICE 不会，所以只在该步首次为真时打点，重连不重复计数 |
+| 未覆盖 | ICE candidate 收集与打洞的重试次数仍未记录；relay 与 direct 的建链耗时差异要靠 `relay=` 字段分组统计 |
