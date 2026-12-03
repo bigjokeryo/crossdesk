@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v6，2026-12 第五轮复核后）变更摘要**
+> **本版（v7，2026-12 第六轮"文档-代码对齐"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -11,6 +11,7 @@
 > 6. **第三轮（v3，系统负载核算）**：新增的负载项逐条核实——"输出帧率跟随输入"与"日志轮转上限"其实已实现（撤销）；"H264 SPS/PPS tracker"的省 CPU 论证不成立，改判为 S1 的能力件；"软解钳制"改做法（openh264 无 lowres）；负载项独立为 **P4/S7** 轨。
 > 7. **第四轮（v4 → v5，GameViewer 侧证据复核）**：`frame_is_keyframe`/`enable_intra_refresh`/RFI 三处字符串在 streamer.dll 中 0 命中（RFI 的 18 次是 `allOrFirstTier` 等大小写误配）——**GameViewer 并没有 NVENC intra-refresh 路径**，其丢包恢复全在 fork-wels LTR（`WelsBuildRefListScreen`/`bIsSceneLTR`/`uLTRSentNum`）；S3 选 intra-refresh 是 CrossDesk 依据 MiniRTC 现成旋钮（`NvEncoderCLIOptions.h:706`）的**等效推导**而非移植，已在 §2/§4.2 标注证据来源与归因预案；E6 `toolbar_*` 键数 108 → **149**（distinct 重测）。
 > 8. **第五轮（v5 → v6，硬件路径恢复能力补查）**：`enableLTR`/`enableIntraRefresh`/`NvEncLTR` 在 `streamer.dll` 同样 0 命中，而 `ForceIntraFrame`/`IDR_INTERVAL`/`uiIntraPeriod` 在场 —— GameViewer 的**硬件路径既无 LTR 也无 intra-refresh**，丢包恢复只有"按需 IDR + 动态改 IDR 周期"。故 S3 无参考实现、属首创，加 **1-3 天 spike gate**；同时修正 S2 的交付目标与 S3 的验收门槛（原"卡顿 P95 ≤300 ms"错挂在 S2）。
+> 9. **第六轮（v6 → v7，文档与代码对齐）**：把 §4.2 S1 的行号锚点全部改写为当前树实况（`IsH264KeyFrame` 在 `:52`、放弃在 `:1460-1462`、置位在 `:1508`、丢 delta 在 `:1422-1431`、放行判定在 `:1432-1433`）；把"同步点信号走 SDP / 应用层信令"的旧描述改回已选定的 **RTP 头扩展**（并说明因此不再需要 `libs/wire` 版本协商）；旋钮计数 8 → **9**（补 `recovery_epoch_extension`）；S2 的"等放弃 ≥350 ms"标注为旧公式、配对公式现行 150-600 ms；新增**「已落地但未验证」清单**（两字节扩展从未上过真实链路、epoch 目前只挂帧不参与放行、S1-B1 单测未写）。
 
 ## 1. 结论摘要
 
@@ -107,7 +108,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - 解码积压 `kMaxDecodeBacklog=2`（`ice_transport_controller.cpp:45`）。
 - 顺带验证免费猜想：直连 burst 40→5-10 ms，看 `delay_p95_ms` 与 IDR 大帧能否单帧发完。注意此参数不影响总发送时间，只改变排队形状，主要收益在**缩短与关键帧抢占并发的排队延迟**。
 - 口径：P50/P95 分段表 + 弱网（`netem` 100 ms/2%/抖动）三件套（见 §5），作为后续每阶段的唯一对照。
-- **落地状态（S0-A 参数化，已完成）**：新增 `src/api/transport_tuning.h` 的 `minirtc::TransportTuning`（起始七字段，全 0 = 保留内置启发式；S2 追加 `adaptive_recovery_retries` 后为八字段），经 `MiniRtcParams.transport_tuning` → `PeerConnectionParams` → `ConnectionInfo` → `IceTransport::SetLocalCapabilities` → `IceTransportController` → `VideoChannelReceive`/`RtpVideoReceiver` 全链路下发；`NackRequester::SetMaxRetries` 单独下发。同时支持 `[transport]` INI 段同名键与桌面端 `CROSSDESK_TRANSPORT_*` 环境变量（`ConfigCenter::ApplyTransportTuning`，不持久化）。已接入的旋钮：`keyframe_interval_frames`、`nack_max_retries`、`frame_assembly_timeout_ms`、`soft_recovery_deadline_ms`、`hard_recovery_deadline_ms`、`pacer_burst_interval_ms`、`pacer_queue_time_limit_ms`、`adaptive_recovery_retries`。soft/hard 在应用处强制 `hard >= soft`；默认值路径与改动前逐字节等价，可安全合入。
+- **落地状态（S0-A 参数化，已完成）**：新增 `src/api/transport_tuning.h` 的 `minirtc::TransportTuning`（起始七字段，全 0 = 保留内置启发式；S2 追加 `adaptive_recovery_retries`、S1-B1 追加 `recovery_epoch_extension` 后共**九字段**），经 `MiniRtcParams.transport_tuning` → `PeerConnectionParams` → `ConnectionInfo` → `IceTransport::SetLocalCapabilities` → `IceTransportController` → `VideoChannelReceive`/`RtpVideoReceiver` 全链路下发；`NackRequester::SetMaxRetries` 单独下发。同时支持 `[transport]` INI 段同名键与桌面端 `CROSSDESK_TRANSPORT_*` 环境变量（`ConfigCenter::ApplyTransportTuning`，不持久化）。已接入的旋钮：`keyframe_interval_frames`、`nack_max_retries`、`frame_assembly_timeout_ms`、`soft_recovery_deadline_ms`、`hard_recovery_deadline_ms`、`pacer_burst_interval_ms`、`pacer_queue_time_limit_ms`、`adaptive_recovery_retries`、`recovery_epoch_extension`。soft/hard 在应用处强制 `hard >= soft`；默认值路径与改动前逐字节等价，可安全合入。
 - **落地状态（S0-B 发送侧尺子，已完成）**：`VideoChannelSend::OnSentRtpPacket`（pacer 真正发出之后）按帧采样一次 `now - capture_time`，10 s 窗口输出 `Send egress frame age: channel=… avg_ms=… p95_ms=… samples=…`（`LOG_INFO`，Release 版可见，不依赖 `SPDLOG_ACTIVE_LEVEL<=DEBUG`）。选这个断点的理由：它是整条发送链唯一"一次覆盖全部阶段"的位置——采集拷贝、编码排队、编码服务时间、pacer 等待全在里面；每帧只取一个样本，避免关键帧尾部包把分布拖偏；负值或 >3 s 按时钟跳变丢弃。它与接收侧 `video_latency.h` 的 `received→presented` 相减，即可把"我们自己的排队"与"网络+对端渲染"分开，是 S1/S2 对照的主指标。
 
 #### E1 采集→编码 D3D11 零拷贝链路核对（0.5-1 周，先审计后改）
@@ -128,21 +129,22 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 #### S1 帧同步点契约（1 周，S2/S3 的共同前置）
 
-**为什么这是 P1 的第一项**：当前接收端只有一种"重新同步"的办法——等到一个完整的、NAL type 5 的 IDR：
+**为什么这是 P1 的第一项**：当前接收端只有一种"重新同步"的办法——等到一个完整的、NAL type 5 的 IDR（下列行号已对齐 2026-12 当前树）：
 
-- `rtp_video_receiver.cpp:40-60` `IsH264KeyFrame()` 只检查 `(nal[0] & 0x1f) == 5`；
-- `:1296-1297` 帧龄超 1500 ms 或 `recovery_age > hard_deadline` → `recovery_timed_out`；
-- `:1344` 置 `awaiting_keyframe_ = true`，`:1374` 立即 `SendKeyFrameRequest()`；
-- `:1259-1268` 期间**主动丢弃**所有已完整 delta（注释：保留 IDR 头的修复机会）；
-- `:1269-1271` 只有 `is_keyframe` 能解除等待。
+- `rtp_video_receiver.cpp:52` `IsH264KeyFrame()` 只检查 `(nal[0] & 0x1f) == 5`；
+- `:1460-1462` 帧龄超 `FrameAssemblyTimeoutMs()`（默认 1500 ms）或 `recovery_age_ms > hard_deadline_ms` → `recovery_timed_out`；
+- `:1508` 置 `awaiting_keyframe_ = true` 并立即 `SendKeyFrameRequest()`；
+- `:1422-1431` 期间**主动丢弃**所有已完整 delta（注释：保留 IDR 头的修复机会）；
+- `:1432-1433` 只有 `is_keyframe` 能解除等待（`awaiting_keyframe_ && is_keyframe` 才允许越过 `has_blocking_nacks`）；
+- `:1451` 帧真正被放行时清 `awaiting_keyframe_` 并记录直方图样本。
 
 这条契约本身是对的（宁可停也不喂断链的 P 帧），但它是 S3 的硬阻塞：**intra-refresh 与 LTR 恢复帧都是 P 帧**，永远拿不到 NAL 5。若直接上 S3 并把 `key_frame_interval_` 降到"纯兜底"，一次丢包会冻结到下一次周期性 IDR（3000 帧 ≈ 50 s @60fps）——这是必须提前拆掉的雷。
 
 - 实施（按改动量递增，建议 A 先落地、B 随后）：
   - **A. 短 GOP 作同步锚（必做）**：`key_frame_interval_` 由 3000 帧改为 2-5 s 对应的帧数，使任何情况下冻结上界可控。代价是每个 GOP 一个中等尖峰，需 S3 一起摊薄。
-  - **B. 接受非 IDR 同步点（S3 的真正前置）**：新增"refresh 完成帧"判定——编码端把刷新周期/位置（intra-refresh 的 `intraRefreshPeriod/Cnt`，或 LTR 的 marking 序号）通过 SDP 或应用层信令下发给接收端，`:1269-1271` 的放行条件从 `is_keyframe` 泛化为 `is_keyframe || is_sync_point`。
+  - **B. 接受非 IDR 同步点（S3 的真正前置）**：新增"refresh 完成帧"判定——编码端把刷新周期/位置（intra-refresh 的 `intraRefreshPeriod/Cnt`，或 LTR 的 marking 序号）下发给接收端；**下发方式已定为 RTP 头扩展**（评审见本节"S1-B 线上信号方案评审"，SDP 属性与 SCTP 旁路均被否决），`:1432-1433` 的放行条件从 `is_keyframe` 泛化为 `is_keyframe || is_sync_point`。
   - **C. LTR marking 反馈（可选）**：`ENCODER_LTR_MARKING_FEEDBACK` 自带"可作恢复参考"语义，最优雅但依赖 S3 的编码侧改造，不单独做。
-- 兼容性：Web 客户端走 libdatachannel + 浏览器 jitter buffer，同步点语义由编码侧决定、对浏览器不新增要求；但 SDP 新增属性和应用层信令需走 `libs/wire` 版本兼容（旧客户端忽略即可）。
+- 兼容性：**不涉及 SDP 与 `libs/wire` 版本协商**——同步点信号走 RTP 头扩展，未识别 id 的扩展对浏览器与旧对端都是忽略语义，Web 客户端 jitter buffer 行为不受影响；开关默认关闭时线上字节逐字节不变。
 - 验收：注入单包丢失后，`awaiting_keyframe_` 持续时长直方图（新增打点）不再出现 >2 s 的样本（S1-A 短 GOP 保证上界）；端到端"恢复时长 P95 ≤ 500 ms"作为 P1 批次（S1+S2+S3）完成后的整体验收项，不在本节单独卡（S2 前 hard 下限 350 ms 使 500 ms 处于边界）。
 - **落地状态（2026-12-04，直方图打点已就位）**：`RtpVideoReceiver` 新增 `awaiting_keyframe_` 持续时长直方图，三个进入点（`newer_complete_keyframe_available` 达超车、帧同步点超时放弃、`SendKeyFrameRequest(enter_awaiting_state=true)`）都记录起点，帧放行处记录时长并分桶 `<50 / <100 / <200 / <500 / <1s / <2s / <5s / >=5s`，每 10 s 打一行 `Awaiting keyframe: samples=… max_ms=… over_2s=… buckets[...]`。这是"放弃太晚（S2）"与"关键帧没来（S1/S3）"的分界指标，也是 S1/S2 阶段验收的数据来源；不涉及任何线上字节变化，旧对端行为逐字节不变。
 - **S1-B 线上信号方案评审（2026-12-04，实现前的决策记录）**：要害是"接收端怎么知道这一帧是同步点"。三条候选与结论：
@@ -150,6 +152,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - **方案 2：数据通道旁路信令（否决）**。每帧一条 SCTP 消息声明 epoch：不改进 RTP 解析，但 60 条/秒的额外消息与 RTP 走不同队列，信令先到会提前放行、后到会让放行迟一帧，且丢一条消息就失效——把一个"帧内可判定"的问题变成了"跨通道一致性"问题。
   - **方案 3：H.264 SEI recovery point（否决）**。零协议改动最诱人，但要求编码器主动发 SEI：OpenH264 在上游的 SCREEN_CONTENT_REAL_TIME 分支被强制关掉 LTR（见 S3），NVENC 不提供 recovery-point SEI 注入点；自己复习 SEI 与自建 RTP 扩展工作量相当，却多一层"解码器是否消费该 SEI"的不确定性。
   - **分两步落地**：S1-B1（1-2 天）扩展读写 + 直连模式开关 + 单测（epoch 比较、扩展缺失时行为不变）；S1-B2（2-3 天）把 epoch 接进 `:1269-1271` 的放行条件，与 S3 的刷新周期对齐。**验收铁律**：旧对端（不发该扩展）行为必须逐字节不变——与 S0 的参数化同一原则。
+  - **落地状态（2026-12-04，S1-B1 已实现）**：接收侧 `RtpPacket::Parse` 新增两字节格式解析（profile `0x1000`，元素 `id/len/data` + 32 位对齐填充，与既有一字节分支并存），`RtpPacket::GetRecoveryEpoch()` 返回 id 32 的四字节值；H.264 帧的三个入口（单 NAL、FU-A 分片、填充包）都把 epoch 记到 `PendingFrame::recovery_epoch` 上——挂在帧而非包上，因为一帧的所有包必须同值，不一致是发送端 bug 而非可合并状态。发送侧 `RtpPacketizer::SetRecoveryEpoch()` 在 `SendVideo` 每个关键帧自增一次 epoch 并写入 `AppendRecoveryEpochExtension()`：12 字节两字节头扩展（profile 4 + 元素 6 + 填充 2），仅 H.264 打包器实现，且 `ShouldAppendRecoveryEpoch()` 保证与 abs-send-time 互斥。开关是第九个旋钮 `recovery_epoch_extension`（INI `[transport]` 与 `CROSSDESK_TRANSPORT_RECOVERY_EPOCH_EXTENSION`），默认 0 → X 位不置位、线上逐字节不变。B2（放行条件泛化）未做。
 
 #### S2 丢包恢复尾延迟（1-2 周，收益最直接）
 
@@ -159,7 +162,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 | 段 | 量级 | 由什么决定 | 归属 |
 | --- | --- | --- | --- |
-| 等放弃 | ≥ 350 ms（`clamp(5*RTT+80, 350, 1000)`） | `hard_deadline` | 本节 |
+| 等放弃 | 旧公式 `clamp(5*RTT+80, 350, 1000)`；S2 配对公式生效后为 150-600 ms（`HardFrameRecoveryDeadlineMsFromSchedule`，见下方落地状态） | `hard_deadline` | 本节 |
 | 等 IDR 回来 | ~0.1-0.3 s（1080p 屏幕内容 IDR 约 100-300 KB，8 Mbps 链路上光传输即需此时长）+ 1 个 RTT | 按需 FIR + IDR 体积 | S3 摊薄、S1 缩短 |
 
 注意 `soft_deadline`（`clamp(2*RTT+30, 100, 500)`）**不让任何帧出队**：`:1299-1312` 里它只做"升级 NACK 强度"与"soft+确认窗口后发 soft FIR"两件事。因此上一版 line 71 只调 soft 的公式拿不到 P95 收益——旋钮在 hard。
@@ -386,3 +389,22 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | E6 `toolbar_*` = 149 | `resources.arsc` 正则 `toolbar_[A-Za-z0-9_]{2,40}`：152 次 / distinct **149** | 确认 |
 
 另修 §2 两行措辞：帧同步点行与 NvEnc 行都要写明"GameViewer 侧非 IDR 同步点能否解除等待无字符串证据"，避免后续把 S1-B 当移植项。
+
+### 第六轮（v6 → v7，文档-代码对齐）
+
+触发：复核时发现文档有三类漂移——行号锚点随代码演进失效、同一节内"信号载体"前后矛盾、旋钮计数落后于实现。逐条对照（行号为 2026-12-04 当前树）：
+
+| 漂移点 | 文档原写法 | 代码实况 | 处置 |
+| --- | --- | --- | --- |
+| S1 行号锚点 | `:40-60` / `:1296-1297` / `:1344` / `:1374` / `:1259-1268` / `:1269-1271` | `IsH264KeyFrame` @ `rtp_video_receiver.cpp:52`；超时放弃 @ `:1460-1462`；置 `awaiting_keyframe_` @ `:1508`；丢完整 delta @ `:1422-1431`；放行判定 @ `:1432-1433`；清除 @ `:1451` | §4.2 S1 整段改写为实况 |
+| 同步点信号载体 | "通过 SDP 或应用层信令下发" + "需走 `libs/wire` 版本兼容" | 已选定 RTP 头扩展（两字节 profile，元素 id 32），与 SDP/应用层信令无关 | 正文改回 RTP 扩展；删除 wire 版本协商说法 |
+| 旋钮计数 | "八字段" | `TransportTuning` 九字段（多 `recovery_epoch_extension`） | §4.1 改九字段并补列 |
+| S2 等放弃下限 | 表格写"≥ 350 ms"如常 | `HardFrameRecoveryDeadlineMsFromSchedule`（min 150 / max 600）在 `nack_max_retries > 0` 时取代旧直线 | 表格标注旧公式，配对公式为现行 |
+| 未验证项 | 无 | 见下清单 | 新增「已落地但未验证」清单 |
+
+**「已落地但未验证」清单**（后续每轮只增不减，直到有数据；这是本文档第一次把"写了代码"与"验证过"分开记账）
+
+1. **两字节头扩展从未上过真实链路**：`recovery_epoch_extension` 默认 0，"线上逐字节不变"是设计承诺而非实测；`minirtc/tests/` 下没有 `rtp_packet`/`rtp_packetizer_h264` 用例（现有只有 `fec`/`libdatachannel`/`opus`/`peerconnection`）。验证方式：补单测（两字节 profile 解析、32 位对齐填充、元素越界、12 字节块布局、与 abs-send-time 互斥），再用 Wireshark 抓一次直连报文比对扩展块。
+2. **epoch 只挂帧、不参与放行**：`PendingFrame::recovery_epoch` 有值，但 `:1432-1433` 的判定完全没读它；B2 所需的"当前 resync 代次"状态（`resync_seq`）尚不存在，`epoch > 当前代次` 这条比较规则没有落点。
+3. **"旧对端逐字节不变"只覆盖发送方向**：knob=0 时不追加扩展，这一点成立；但接收侧 `RtpPacket::Parse` 新增了两字节分支，旧行为是"未知 profile → 返回 false → 整包丢弃"，现在会解析。对不发该扩展的对端无影响，对会发两字节扩展的对端属行为改善——两种情形都没有实测证据。
+4. **首帧策略（S6）只有条目没有度量**：§5 的验收写"首帧时间 ↓"没有门槛，S0-B 的 `Send egress frame age` 也只覆盖稳态帧；开工前必须先补首帧分段打点（建连/首包/首解码/首呈现），否则"感觉快了"不构成验收。严格程度与本清单第 1 条一致。
