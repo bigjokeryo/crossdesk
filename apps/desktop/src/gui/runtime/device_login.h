@@ -8,8 +8,10 @@
 #define _DEVICE_LOGIN_H_
 
 #include <atomic>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <vector>
 
 #include "minirtc.h"
 
@@ -24,10 +26,22 @@ class DeviceLogin {
   bool Pending() const { return phase_ != Phase::Idle; }
   bool UsedPassword() const { return used_password_; }
 
-  // Optional authorization code sent to custom/self-hosted signaling servers.
-  // Empty means public server: the field is omitted entirely from login JSON.
-  void SetServerAuthCode(std::string code) { server_auth_code_ = std::move(code); }
-  const std::string& server_auth_code() const { return server_auth_code_; }
+  // Server account credentials for custom/self-hosted signaling servers.
+  // Empty username means public server: no account fields in the login JSON.
+  // The password may be empty: the server then verifies the account binding
+  // recorded from a previous login (or asks the user for the password).
+  void SetServerAccount(std::string username, std::string password) {
+    server_account_ = std::move(username);
+    server_account_password_ = std::move(password);
+  }
+  const std::string& server_account() const { return server_account_; }
+
+  // Server account verification result of the last login. Exchange runs on
+  // the signal thread; the UI thread reads these copies under a lock.
+  // A non-empty error means the device authenticated but the server account
+  // check failed (the device is therefore offline/permission-limited).
+  std::string AccountError() const;
+  std::vector<std::string> AccountDevices() const;
 
   bool IdentityRejected() const { return recovery_ == Recovery::Rejected; }
   bool RequestRegistration() {
@@ -45,7 +59,11 @@ class DeviceLogin {
   enum class Phase { Idle, AwaitingChallenge, AwaitingResult };
   nlohmann::json request_;
   std::string password_;
-  std::string server_auth_code_;
+  std::string server_account_;
+  std::string server_account_password_;
+  mutable std::mutex account_mutex_;
+  std::string account_error_;
+  std::vector<std::string> account_devices_;
   Phase phase_ = Phase::Idle;
   bool used_password_ = false;
 };

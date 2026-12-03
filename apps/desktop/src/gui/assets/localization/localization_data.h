@@ -360,6 +360,12 @@ inline constexpr TranslationRow kTranslationRows[] = {
   {"自托管", {"自托管", "Self-hosted server", "Собственный сервер", "自託管", "セルフホストサーバー", "자체 호스팅 서버", "Selbstgehosteter Server", "Serveur auto-hébergé", "Servidor autohospedado", "Servidor auto-hospedado", "Kendi sunucunu kullan", "שרת באירוח עצמי"}},
   {"自托管设置", {"自托管设置", "Self-hosted server settings", "Настройки своего сервера", "自託管設定", "セルフホストサーバーの設定", "자체 호스팅 서버 설정", "Selbstgehostete Servereinstellungen", "Paramètres du serveur auto-hébergé", "Configuración del servidor autohospedado", "Configurações do servidor auto-hospedado", "Özel sunucu ayarları", "הגדרות שרת באירוח עצמי"}},
   {"自托管配置", {"自托管配置", "Self-hosted server", "Собственный сервер", "自託管配置", "セルフホストサーバー", "자체 호스팅 서버", "Selbstgehosteter Server", "Serveur auto-hébergé", "Servidor autohospedado", "Servidor auto-hospedado", "Özel sunucu yapılandırması", "שרת באירוח עצמי"}},
+  {"账号", {"账号", "Account", "Учётная запись", "帳號", "アカウント", "계정", "Konto", "Compte", "Cuenta", "Conta", "Hesap", "חשבון"}},
+  {"账号密码（可选）", {"账号密码（可选）", "Account password (optional)", "Пароль учётной записи (необязательно)", "帳號密碼（選填）", "アカウントパスワード（任意）", "계정 비밀번호 (선택)", "Kontopasswort (optional)", "Mot de passe du compte (facultatif)", "Contraseña de la cuenta (opcional)", "Senha da conta (opcional)", "Hesap parolası (isteğe bağlı)", "סיסמת חשבון (אופציונלי)"}},
+  {"请填写服务器账号", {"请填写服务器账号", "Please enter the server account", "Укажите учётную запись сервера", "請填寫伺服器帳號", "サーバーアカウントを入力してください", "서버 계정을 입력하세요", "Bitte Server-Konto eingeben", "Veuillez saisir le compte du serveur", "Introduce la cuenta del servidor", "Informe a conta do servidor", "Lütfen sunucu hesabını girin", "הזינו חשבון שרת"}},
+  {"账号格式无效", {"账号格式无效", "Invalid account format", "Неверный формат учётной записи", "帳號格式無效", "アカウントの形式が正しくありません", "계정 형식이 올바르지 않습니다", "Ungültiges Konto-Format", "Format du compte invalide", "Formato de cuenta no válido", "Formato da conta inválido", "Geçersiz hesap biçimi", "תבנית חשבון לא תקינה"}},
+  {"密码需为 8–128 位，同时包含字母和数字", {"密码需为 8–128 位，同时包含字母和数字", "The password must be 8–128 characters and contain both letters and digits", "Пароль должен быть длиной 8–128 символов и содержать буквы и цифры", "密碼需為 8–128 位，同時包含字母和數字", "パスワードは 8–128 文字で、英字と数字の両方を含む必要があります", "비밀번호는 8–128자이며 문자와 숫자를 모두 포함해야 합니다", "Das Passwort muss 8–128 Zeichen umfassen und Buchstaben sowie Ziffern enthalten", "Le mot de passe doit comporter 8 à 128 caractères et contenir des lettres et des chiffres", "La contraseña debe tener de 8 a 128 caracteres e incluir letras y dígitos", "A senha deve ter de 8 a 128 caracteres e conter letras e números", "Parola 8–128 karakter olmalı ve hem harf hem rakam içermelidir", "סיסמה חייבת להיות באורך 8–128 תווים ולכלול גם אותיות וגם ספרות"}},
+  {"账号或密码错误，请重试", {"账号或密码错误，请重试", "Incorrect account or password, please try again", "Неверная учётная запись или пароль, повторите попытку", "帳號或密碼錯誤，請重試", "アカウントまたはパスワードが正しくありません。もう一度お試しください", "계정 또는 비밀번호가 올바르지 않습니다. 다시 시도하세요", "Falsches Konto oder falsches Passwort, bitte erneut versuchen", "Compte ou mot de passe incorrect, veuillez réessayer", "Cuenta o contraseña incorrecta, vuelve a intentarlo", "Conta ou senha incorretos, tente novamente", "Hesap veya parola hatalı, lütfen tekrar deneyin", "שגיאת חשבון או סיסמה, נסו שוב"}},
   {"被控中", {"被控中", "Controlled", "Под управлением", "被控中", "制御済み", "제어됨", "Kontrolliert", "Contrôlé", "Controlado", "Controlado", "Uzaktan denetleniyor", "בשליטה מרחוק"}},
   {"被控中 · {0} 台", {"被控中 · {0} 台", "Controlled · {0}", "Под управлением · {0}", "被控中 · {0} 臺", "遠隔操作中 · {0} 台", "원격 제어 중 · {0}대", "Ferngesteuert · {0}", "Sous contrôle · {0}", "Controlado · {0}", "Controlado · {0}", "Uzaktan denetleniyor · {0} cihaz", "בשליטה מרחוק · {0}"}},
   {"被控端已通过组合键解除隐私屏。点击“锁定”将重新开启隐私屏，并禁止本机使用组合键解锁。", {"被控端已通过组合键解除隐私屏。点击“锁定”将重新开启隐私屏，并禁止本机使用组合键解锁。", "The remote privacy screen was unlocked using the local shortcut. Lock it again to restore privacy and disable local shortcut unlocking.", "Приватный экран отключён локальным сочетанием клавиш. Заблокируйте его снова, чтобы восстановить защиту и запретить локальную разблокировку.", "被控端已透過組合鍵解除隱私屏。點選“鎖定”將重新開啟隱私屏，並禁止本機使用組合鍵解鎖。", "ローカル ショートカットを使用してリモート プライバシー画面のロックが解除されました。再度ロックするとプライバシーが回復され、ローカル ショートカットのロック解除が無効になります。", "로컬 단축키를 사용하여 원격 개인정보 보호 화면을 잠금 해제했습니다. 개인정보 보호를 복원하고 로컬 바로가기 잠금 해제를 비활성화하려면 다시 잠그세요.", "Der Remote-Datenschutzbildschirm wurde über die lokale Verknüpfung entsperrt. Sperren Sie es erneut, um die Privatsphäre wiederherzustellen und das Entsperren lokaler Verknüpfungen zu deaktivieren.", "L'écran de confidentialité à distance a été déverrouillé à l'aide du raccourci local. Verrouillez-le à nouveau pour restaurer la confidentialité et désactiver le déverrouillage des raccourcis locaux.", "La pantalla de privacidad remota se desbloqueó usando el acceso directo local. Bloquéelo nuevamente para restaurar la privacidad y deshabilitar el desbloqueo de accesos directos locales.", "A tela de privacidade remota foi desbloqueada usando o atalho local. Bloqueie-o novamente para restaurar a privacidade e desativar o desbloqueio de atalhos locais.", "Uzak cihazda klavye kısayoluyla gizlilik ekranı kapatıldı. “Kilitle”ye dokunursanız gizlilik ekranı yeniden açılır ve uzak cihazda kısayolla kilit açma engellenir.", "מסך הפרטיות במכשיר המרוחק בוטל בקיצור מקשים מקומי. נעילה מחדש תחזיר את מסך הפרטיות ותחסום את הביטול בקיצור מקומי."}},
@@ -732,7 +738,8 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"console_setting_self_hosted", "自托管"},
   {"console_setting_host", "服务器地址"},
   {"console_setting_port", "信令端口"},
-  {"console_setting_auth_code", "服务器授权码"},
+  {"console_setting_account", "账号"},
+  {"console_setting_account_password", "账号密码（可选）"},
   {"console_setting_privacy", "连接时自动开启隐私屏"},
   {"console_setting_files", "文件保存目录"},
   {"console_setting_autostart", "登录桌面时自启"},
@@ -841,7 +848,12 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"self_hosted_address_invalid", "请输入有效的主机名、IP 或 HTTPS/WSS 信令地址，可包含路径。"},
   {"self_hosted_port_invalid", "请输入 1–65535 范围内的信令端口。"},
   {"self_hosted_save_failed", "配置保存失败，请检查配置目录是否可写后重试。"},
-  {"server_auth_code", "服务器授权码（可选）"},
+  {"server_account", "账号"},
+  {"server_account_password", "账号密码（可选）"},
+  {"self_hosted_account_required", "请填写服务器账号"},
+  {"self_hosted_account_invalid", "账号格式无效"},
+  {"self_hosted_account_password_invalid", "密码需为 8–128 位，同时包含字母和数字"},
+  {"login_account_failed", "账号或密码错误，请重试"},
   {"ok", "确认"},
   {"cancel", "取消"},
   {"new_password", "请输入六位密码:"},
@@ -1352,7 +1364,8 @@ inline constexpr const char* kSlintLiterals[] = {
   X(console_setting_self_hosted) \
   X(console_setting_host) \
   X(console_setting_port) \
-  X(console_setting_auth_code) \
+  X(console_setting_account) \
+  X(console_setting_account_password) \
   X(console_setting_privacy) \
   X(console_setting_files) \
   X(console_setting_autostart) \
@@ -1461,7 +1474,12 @@ inline constexpr const char* kSlintLiterals[] = {
   X(self_hosted_address_invalid) \
   X(self_hosted_port_invalid) \
   X(self_hosted_save_failed) \
-  X(server_auth_code) \
+  X(server_account) \
+  X(server_account_password) \
+  X(self_hosted_account_required) \
+  X(self_hosted_account_invalid) \
+  X(self_hosted_account_password_invalid) \
+  X(login_account_failed) \
   X(ok) \
   X(cancel) \
   X(new_password) \

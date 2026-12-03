@@ -22,7 +22,8 @@ inline auto GetSignalServerSettings(const ConfigCenter& config) {
       self_hosted ? config.GetSignalServerHost() : config.GetDefaultServerHost(),
       self_hosted ? config.GetSignalServerPort()
                   : config.GetDefaultSignalServerPort(),
-      self_hosted ? config.GetServerAuthCode() : std::string{});
+      self_hosted ? config.GetServerAccountUsername() : std::string{},
+      self_hosted ? config.GetServerAccountPassword() : std::string{});
 }
 
 }  // namespace crossdesk

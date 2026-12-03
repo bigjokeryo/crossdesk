@@ -29,12 +29,16 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     request_["device_key"] = {{"version", 1}, {"public_key", identity->PublicKey()}};
     request_.erase("reconnect_token");
     request_.erase("reconnect_version");
-    // Custom-server authorization code: sent as a top-level field on every
-    // PrepareLogin/Challenge reply. Omitted for public servers (empty).
-    if (!server_auth_code_.empty()) {
-      request_["server_auth_code"] = server_auth_code_;
-    } else {
-      request_.erase("server_auth_code");
+    // Self-hosted server account: "account" is always present for a custom
+    // server (the server binds the device to it after verifying the password
+    // once), "account_password" only when a password is supplied.
+    if (!server_account_.empty()) {
+      request_["account"] = server_account_;
+      if (!server_account_password_.empty()) {
+        request_["account_password"] = server_account_password_;
+      } else {
+        request_.erase("account_password");
+      }
     }
     phase_ = Phase::AwaitingChallenge;
     return output(request_);
@@ -70,6 +74,27 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
       const auto expected = request_.at("user_id").get<std::string>();
       if (assigned.empty() || (!expected.empty() && assigned != expected)) return -1;
       recovery_ = Recovery::Idle;
+      // Self-hosted server account verification (sent only when the server
+      // has accounts enabled). A failed account check leaves this device
+      // authenticated but offline/permission-limited on that server.
+      if (message.value("account_verified", true) &&
+          !message.contains("account_error") && message.contains("account_devices") &&
+          message["account_devices"].is_array()) {
+        std::lock_guard<std::mutex> lock(account_mutex_);
+        account_error_.clear();
+        account_devices_.clear();
+        for (const auto& device : message["account_devices"]) {
+          if (device.is_string()) account_devices_.push_back(device.get<std::string>());
+        }
+      } else if (message.value("account_verified", true)) {
+        std::lock_guard<std::mutex> lock(account_mutex_);
+        account_error_.clear();
+        account_devices_.clear();
+      } else if (message.contains("account_error") && message["account_error"].is_string()) {
+        std::lock_guard<std::mutex> lock(account_mutex_);
+        account_error_ = message["account_error"].get<std::string>();
+        account_devices_.clear();
+      }
     }
     if (message.at("status") == "fail" &&
         message.value("error_code", "") == "AUTHENTICATION_FAILED" &&
@@ -77,10 +102,27 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
       auto expected = Recovery::Idle;
       recovery_.compare_exchange_strong(expected, Recovery::Rejected);
     }
+    {
+      std::lock_guard<std::mutex> lock(account_mutex_);
+      if (message.value("status", "") != "success") {
+        account_error_.clear();
+        account_devices_.clear();
+      }
+    }
     password_.clear();
     request_.clear();
     phase_ = Phase::Idle;
   }
   return 0;
+}
+
+std::string DeviceLogin::AccountError() const {
+  std::lock_guard<std::mutex> lock(account_mutex_);
+  return account_error_;
+}
+
+std::vector<std::string> DeviceLogin::AccountDevices() const {
+  std::lock_guard<std::mutex> lock(account_mutex_);
+  return account_devices_;
 }
 }  // namespace crossdesk

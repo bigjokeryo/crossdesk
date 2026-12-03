@@ -200,8 +200,9 @@ inline int ApplyMainWindowStrings(
       Text(localization::self_hosted_server_address[language]));
   strings.set_server_port(
       Text(localization::self_hosted_server_port[language]));
-  strings.set_server_auth_code(
-      Text(localization::server_auth_code[language]));
+  strings.set_server_account(Text(localization::server_account[language]));
+  strings.set_server_account_password(
+      Text(localization::server_account_password[language]));
   strings.set_version(Text(localization::version[language]));
   strings.set_signal_connected(Text(localization::signal_connected[language]));
   strings.set_host_online(Text(localization::host_online[language]));
@@ -213,6 +214,7 @@ inline int ApplyMainWindowStrings(
   strings.set_register_device(Text(localization::register_device[language]));
   strings.set_confirm_register_device(Text(localization::confirm_register_device[language]));
   strings.set_identity_rejected(Text(localization::identity_rejected[language]));
+  strings.set_signal_account_error(Text(localization::login_account_failed[language]));
   strings.set_signal_reconnect(
       Text(localization::signal_reconnect[language]));
   strings.set_signal_reconnecting(

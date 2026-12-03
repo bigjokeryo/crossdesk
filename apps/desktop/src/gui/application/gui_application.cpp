@@ -1908,7 +1908,8 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
 #endif
   main->set_server_host(signal_server_ip_self_);
   main->set_server_port(signal_server_port_self_);
-  main->set_server_auth_code(UiText(config_center_->GetServerAuthCode()));
+  main->set_server_account(UiText(config_center_->GetServerAccountUsername()));
+  main->set_server_account_password(UiText(config_center_->GetServerAccountPassword()));
   main->set_self_host_settings_error("");
   main->set_gallery_resolution_index(ui_->gallery.stream_settings.resolution);
   main->set_gallery_frame_rate_index(ui_->gallery.stream_settings.FrameRateIndex());
@@ -2358,7 +2359,8 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     main->set_server_port(signal_port > 0
                                    ? UiText(std::to_string(signal_port))
                                    : slint::SharedString{});
-    main->set_server_auth_code(UiText(config_center_->GetServerAuthCode()));
+    main->set_server_account(UiText(config_center_->GetServerAccountUsername()));
+    main->set_server_account_password(UiText(config_center_->GetServerAccountPassword()));
   });
   main->on_cancel_update([this] {
 #if CROSSDESK_HAS_UPDATER
@@ -3932,6 +3934,8 @@ void GuiApplication::SyncMainWindow() {
     main->set_signal_reconnecting(signal_reconnecting);
     main->set_signal_tls_error(signal_status_ ==
                                     MiniRtcSignalStatus::MiniRtcSignalTlsCertError);
+    main->set_signal_account_error(signal_online && peer_events_ &&
+                                   !peer_events_->Login().AccountError().empty());
     main->set_update_available(update_available_);
     switch (update_checker_->status()) {
       case UpdateChecker::Status::Idle:
@@ -5478,10 +5482,28 @@ bool GuiApplication::ValidateSelfHostedSettingsFromUi(bool gallery_window) {
         localization::self_hosted_port_invalid[localization_language_index_]));
     return false;
   }
-  const auto auth_code = std::string(main->get_server_auth_code());
-  if (auth_code.size() > 256 || auth_code.find('\0') != std::string::npos) {
+  // Self-hosted servers authenticate by account. The username is required;
+  // the password is optional (an empty password reuses the account binding
+  // created by the first login).
+  const auto account = std::string(main->get_server_account());
+  if (account.empty()) {
+    main->set_self_host_settings_error(
+        UiText(localization::self_hosted_account_required[localization_language_index_]));
+    return false;
+  }
+  if (account.size() < 3 || account.size() > 32 ||
+      account.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != std::string::npos) {
+    main->set_self_host_settings_error(
+        UiText(localization::self_hosted_account_invalid[localization_language_index_]));
+    return false;
+  }
+  const auto account_password = std::string(main->get_server_account_password());
+  if (!account_password.empty() &&
+      (account_password.size() < 8 || account_password.size() > 128 ||
+       account_password.find_first_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == std::string::npos ||
+       account_password.find_first_of("0123456789") == std::string::npos)) {
     main->set_self_host_settings_error(UiText(
-        localization::Literal("服务器授权码不能超过 256 个字符。", localization_language_index_)));
+        localization::self_hosted_account_password_invalid[localization_language_index_]));
     return false;
   }
   main->set_server_host(UiText(std::string(address.host) + address.target));
@@ -5707,7 +5729,9 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   }
   if ((has_endpoint && config_center_->SetServerEndpoint(
           std::string(main->get_server_host()), *ParsePort(main->get_server_port())) != 0) ||
-      config_center_->SetServerAuthCode(std::string(main->get_server_auth_code())) != 0 ||
+      config_center_->SetServerAccount(
+          has_endpoint ? std::string(main->get_server_account()) : std::string{},
+          has_endpoint ? std::string(main->get_server_account_password()) : std::string{}) != 0 ||
       config_center_->SetSelfHosted(main->get_self_hosted_enabled()) != 0) {
     if (wall_changed && !previous_wall.Save(shared_wall_path))
       LOG_ERROR("Failed to restore DeskHub settings after common save failure");

@@ -70,8 +70,9 @@ class ConfigCenter {
   int SetServerPort(int signal_server_port);
   int SetServerEndpoint(const std::string& address, int port);
   int SetSelfHosted(bool enable_self_hosted);
-  // Optional connection authorization code for a custom/self-hosted server.
-  int SetServerAuthCode(const std::string& auth_code);
+  // Server account credentials for a custom/self-hosted server. The password
+  // is optional: empty means "remember the account, ask at login time".
+  int SetServerAccount(const std::string& username, const std::string& password);
 #if defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   bool MigrateAutostart();
   static bool MigrateAutostartFromFile(const std::string& config_path,
@@ -129,7 +130,8 @@ class ConfigCenter {
   std::string GetDefaultServerHost() const;
   int GetDefaultSignalServerPort() const;
   bool IsSelfHosted() const;
-  std::string GetServerAuthCode() const;
+  std::string GetServerAccountUsername() const;
+  std::string GetServerAccountPassword() const;
   bool IsEnableAutostart() const;
   bool IsEnableDaemon() const;
   bool IsEnablePrivacyScreen() const;
@@ -185,7 +187,8 @@ class ConfigCenter {
   int signal_server_port_ = 0;
   int server_port_default_ = 9099;
   bool enable_self_hosted_ = false;
-  std::string server_auth_code_;
+  std::string server_account_username_;
+  std::string server_account_password_;
   bool enable_autostart_ = false;
   bool enable_daemon_ = false;
   std::atomic<bool> enable_privacy_screen_{false};

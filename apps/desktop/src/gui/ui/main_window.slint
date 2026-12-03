@@ -188,7 +188,8 @@ export global UiStrings {
     in-out property <string> default-desktop: "Desktop";
     in-out property <string> server-host: "Server host";
     in-out property <string> server-port: "Signal port";
-    in-out property <string> server-auth-code: "Authorization code (optional)";
+    in-out property <string> server-account: "Account";
+    in-out property <string> server-account-password: "Account password (optional)";
     in-out property <string> version: "Version";
     in-out property <string> copyright: "© 2026 by JUNKUN DI. All rights reserved.";
     in-out property <string> license: "Licensed under GNU GPL v3.";
@@ -198,6 +199,7 @@ export global UiStrings {
     in-out property <string> host-checking;
     in-out property <string> signal-disconnected: "Signal server disconnected";
     in-out property <string> tls-error: "Server certificate invalid or expired. Retrying automatically.";
+    in-out property <string> signal-account-error: "Incorrect account or password, please try again";
     in-out property <string> register-device;
     in-out property <string> confirm-register-device;
     in-out property <string> identity-rejected;
@@ -803,6 +805,7 @@ export component MainWindow inherits Window {
     changed identity-rejected => { if !root.identity-rejected { root.confirm-registration = false; } }
     in property <bool> signal-reconnecting: false;
     in property <bool> signal-tls-error: false;
+    in property <bool> signal-account-error: false;
     in property <[RecentConnection]> recent-connections;
     in-out property <bool> recent-incoming: false;
     callback recent-direction-selected();
@@ -987,7 +990,8 @@ export component MainWindow inherits Window {
     in property <bool> receive-folder-pending: false;
     in-out property <string> server-host: "";
     in-out property <string> server-port: "";
-    in-out property <string> server-auth-code: "";
+    in-out property <string> server-account: "";
+    in-out property <string> server-account-password: "";
     in-out property <string> self-host-settings-error: "";
     in property <bool> settings-session-active: false;
 
@@ -2383,7 +2387,7 @@ export component MainWindow inherits Window {
             }
             Rectangle {
                 x: 20px; y: 11px; width: 6px; height: 6px; border-radius: 3px;
-                background: root.lan-mode ? (root.lan-message != "" || root.lan-listener-error != "" ? #d6932b : root.lan-listening ? WorkbenchStyle.success : WorkbenchStyle.muted) : status-bar.online ? WorkbenchStyle.success : root.host-presence == HostPresence.checking || root.signal-tls-error || root.signal-reconnecting ? #d6932b : #d65252;
+                background: root.lan-mode ? (root.lan-message != "" || root.lan-listener-error != "" ? #d6932b : root.lan-listening ? WorkbenchStyle.success : WorkbenchStyle.muted) : status-bar.online ? WorkbenchStyle.success : root.host-presence == HostPresence.checking || root.signal-tls-error || root.signal-reconnecting || root.signal-account-error ? #d6932b : #d65252;
             }
             HorizontalLayout {
                 y: (parent.height - self.height) / 2;
@@ -2397,6 +2401,7 @@ export component MainWindow inherits Window {
                     overflow: elide;
                     text: (root.ip-only-status == "" ? "" : root.ip-only-status + " · ") + (root.lan-mode ? (root.lan-message != "" ? LanStrings.error-message(root.lan-message) : root.lan-listener-error != "" ? (root.lan-listener-address == "" ? "" : root.lan-listener-address + " · ") + LanStrings.error-message(root.lan-listener-error) : root.lan-listening ? GalleryStrings.texts[97] : root.lan-password-pending ? GalleryStrings.texts[98] : GalleryStrings.texts[99])
                           : root.signal-tls-error ? UiStrings.tls-error
+                          : root.signal-account-error ? UiStrings.signal-account-error
                           : root.identity-rejected ? UiStrings.identity-rejected
                           : root.host-presence == HostPresence.checking ? UiStrings.host-checking
                           : root.host-presence == HostPresence.online ? UiStrings.host-online
@@ -2435,6 +2440,7 @@ export component MainWindow inherits Window {
                     clicked => {
                         root.copy-feedback = CopyFeedback.idle;
                         if root.identity-rejected { root.confirm-registration = true; }
+                        else if root.signal-account-error { root.settings-open = true; root.self-host-settings-open = true; }
                         else { root.signal-reconnect-requested(false); }
                     }
                     reconnect-label-metrics := Text {
@@ -3823,7 +3829,7 @@ export component MainWindow inherits Window {
         DialogSurface {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 360px; height: root.self-host-settings-error == "" ? 324px : 380px;
+            width: 360px; height: root.self-host-settings-error == "" ? 388px : 444px;
             border-radius: UiRadius.surface; outline-color: UiSurface.edge; background: #f8fafc;
             TouchArea { clicked => { focus-sink.focus(); } }
             Text {
@@ -3844,15 +3850,22 @@ export component MainWindow inherits Window {
                 normal-outline-color: UiSurface.edge;
                 text <=> root.server-port; input-type: InputType.number;
             }
-            Text { x: 18px; y: 184px; width: parent.width - 36px; height: 20px; text: UiStrings.server-auth-code; color: #34445a; font-size: 12px; overflow: elide; vertical-alignment: center; }
+            Text { x: 18px; y: 184px; width: parent.width - 36px; height: 20px; text: UiStrings.server-account; color: #34445a; font-size: 12px; overflow: elide; vertical-alignment: center; }
             RoundedLineEdit {
                 x: 18px; y: 208px; width: parent.width - 36px; height: 30px;
                 surrounding-background: #f8fafc;
                 normal-outline-color: UiSurface.edge;
-                text <=> root.server-auth-code; input-type: InputType.password;
+                text <=> root.server-account;
+            }
+            Text { x: 18px; y: 248px; width: parent.width - 36px; height: 20px; text: UiStrings.server-account-password; color: #34445a; font-size: 12px; overflow: elide; vertical-alignment: center; }
+            RoundedLineEdit {
+                x: 18px; y: 272px; width: parent.width - 36px; height: 30px;
+                surrounding-background: #f8fafc;
+                normal-outline-color: UiSurface.edge;
+                text <=> root.server-account-password; input-type: InputType.password;
             }
             if root.self-host-settings-error != "": Text {
-                x: 18px; y: 244px; width: parent.width - 36px; height: 48px;
+                x: 18px; y: 308px; width: parent.width - 36px; height: 48px;
                 text: root.self-host-settings-error; color: #c53e3e; font-size: 11px; wrap: word-wrap;
             }
             SurfaceSeparator { x: 18px; y: parent.height - 66px; width: parent.width - 36px; height: 1px; outline-color: UiSurface.separator; }

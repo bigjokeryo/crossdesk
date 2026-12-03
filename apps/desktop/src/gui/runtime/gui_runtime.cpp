@@ -261,10 +261,11 @@ int GuiRuntime::CreateConnectionPeer() {
     std::unique_lock lock(remote_sessions_mutex_);
     peer_events_ = std::make_shared<PeerEventHandler>(*this, unattended_host_ ? nullptr : thumbnail_);
   }
-  // The login exchange hook injects the self-hosted authorization code into
-  // the signaling login JSON. Keep it in sync with the current server config.
-  peer_events_->Login().SetServerAuthCode(
-      config_center_->IsSelfHosted() ? config_center_->GetServerAuthCode() : std::string{});
+  // The login exchange hook injects the self-hosted server account into the
+  // signaling login JSON. Keep it in sync with the current server config.
+  peer_events_->Login().SetServerAccount(
+      config_center_->IsSelfHosted() ? config_center_->GetServerAccountUsername() : std::string{},
+      config_center_->IsSelfHosted() ? config_center_->GetServerAccountPassword() : std::string{});
   params_.use_cfg_file = false;
 
   std::string signal_server_ip;
