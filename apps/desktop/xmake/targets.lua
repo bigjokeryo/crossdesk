@@ -222,6 +222,17 @@ function setup_targets()
         set_default(false)
         add_files("apps/desktop/tests/video_callback_lifetime_test.cpp")
 
+    -- Guards the capture-side NV12 pool that the DXGI converter writes into
+    -- directly (E1-b): layout of the descriptor, recycling, and reference
+    -- counting are all decided here, so they need a runnable check.
+    target("captured_nv12_frame_pool_test")
+        set_kind("binary")
+        set_default(false)
+        add_includedirs("apps/desktop/src/screen_capturer",
+            "deps/submodules/minirtc/src/api")
+        add_files("apps/desktop/tests/captured_nv12_frame_pool_test.cpp",
+            "apps/desktop/src/screen_capturer/captured_nv12_frame.cpp")
+
     target("windows_manifest_resource_test")
         set_kind("binary")
         set_default(false)

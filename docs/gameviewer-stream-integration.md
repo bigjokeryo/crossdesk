@@ -16,6 +16,7 @@
 > 11. **第八轮（v8 → v9，S3 spike gate 实跑：否定结论）**：`enableIntraRefresh` 在 ULL + CBR + 1080p60 包络下初始化成功、`idrPeriod` 也确实生效，但三个开启变体与关闭组的帧字节与 `intraMBCount` **无可区分差异**（差 <1%），且 `intraMBCount` 在关闭组也报 ~7600/8160（与 2.7 KB 帧长矛盾 ⇒ 该字段在本机不可信）。**S3 门禁按未通过处理、暂不排实现**；两条 intra-MB 度量（`LOCK_BITSTREAM::intraMBCount`、`nvEncGetEncodeStats`）在本机均不可用（后者 90 帧全部查询失败）。随后补做**解码侧判据**并定案：NVENC 编 60 帧、整帧丢第 10 帧、openh264 解码比对 PSNR，`ir=off` 与 `ir=on(period=20)` 的逐帧轨迹**完全一致**（17.7 dB 平均、50 帧无一帧恢复）⇒ intra-refresh 根本没生效，S3 的 NVENC 路径判死；剩 S1-A 短 GOP + 按需 IDR 或换注入点（逐帧 `NV_ENC_PIC_FLAG_FORCEINTRA`）。
 > 12. **第九轮（v9 → v10，S1-A 短 GOP 锚落地）**：S3 判死后 S1-A 是唯一兜底，但代码里没有产品侧可配的短 GOP——只有环境变量。本轮新增持久化配置 `screen_keyframe_interval_s`（2-5 s 钳制，0 保持默认），`ApplyTransportTuning()` 把它换算成帧数并打日志；链路端到端核实（`MiniRtcParams.keyframe_interval_frames` → `minirtc_inner.cpp:79` → `ice_transport_controller.cpp:115-117`）。局限：改值需重连会话，且暂无 UI 入口。
 > 13. **第十轮（v10 → v11，E1-b 去掉采集侧重复拷贝）**：审计里排第 ② 的“多余 memcpy”已落地——给 `CapturedNv12FramePool` 加 `Acquire()`（只 `resize` 不拷贝），`ScreenCapturerDxgi::ConvertFrame()` 直接 `ARGBToNV12` 写进池化帧，`CopyFrom` 退化为 `Acquire + memcpy`；两个调用点改为把产出帧直接交给 `cached_cpu`。编译通过（`crossdesk` 47.6s），按审计估算省 0.4-0.6 ms/帧，**实机未验证**（需真实会话看 `Send egress frame age`）。
+> 14. **第十一轮（v11 → v12，给池化帧补可运行用例）**：E1-b 把“写进池化缓冲”变成热路径后，池的布局与回收语义只剩编译期保证。新增 `apps/desktop/tests/captured_nv12_frame_pool_test.cpp`（target `captured_nv12_frame_pool_test`，独立 `main()`）用 33 条断言覆盖：描述符 Y/UV 平面指针与 stride、`Acquire`/`CopyFrom` 对奇数与零尺寸的拒绝、短源缓冲拒绝、`max_cached_buffers=1` 时的缓冲复用（指针相等）、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平。`xmake -y -j 12 captured_nv12_frame_pool_test` → build ok 1.25s，运行 `all 33 checks passed`。仍**没有**覆盖 `ConvertFrame` 的 D3D 段（需设备与桌面），所以"实机帧龄"这一条依然待真实会话。
 
 ## 1. 结论摘要
 
@@ -128,7 +129,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - 每帧代价：一次 `CopyResource`（GPU，便宜）+ Map 往返（`:422` 用 `D3D11_MAP_FLAG_DO_NOT_WAIT`，读不到就下一轮，稳态约 0.3-1 ms）+ `ARGBToNV12`（1080p 单线程约 2-4 ms，是本段主要成本）+ 3.1 MB memcpy（约 0.4-0.6 ms）+ 上传纹理（约 1-2 ms）。折算到 60 fps 是 4-8 ms/帧，占 16.6 ms 预算的 25-45%。
   - **修复按性价比排序**（均未实施，待 S0 尺子出基线后再动手）：①GPU 侧合成光标（像素着色器把光标贴进 NV12 纹理），把 `draw` 从"降级条件"里彻底移除——收益最大，改动在采集器内部、不碰 minirtc 接口；②去掉 `captured_nv12_frame.cpp:81` 那次多余 memcpy（`nv12_frame_` 已经在 CPU，pool 只是为了生命周期，可改成引用计数/双缓冲）；③`ARGBToNV12` 移到编码任务或分块多线程，降 capture 线程占用；④`intel_demand_` 的 CPU 偏好（`:663` `PrefersCpu()`）要单独核实是否仍在需要，Intel 机型上它会把本来能走 GPU 的帧也拽回 CPU。
   - 加上 S0-B 的 `Send egress frame age`，这四条改动的前后差别可以直接在同一把尺子上读出来（该指标天然包含采集侧拷贝、Map、转换与上传）。
-  - **落地状态（E1-b，2026-12-04 已实施并提交）**：第 ② 项"多余 memcpy"已消除。做法是给 `CapturedNv12FramePool` 增加 `Acquire(width, height)`（复用原有空闲缓冲回收逻辑，只 `resize` 不做拷贝），并让 `ScreenCapturerDxgi::ConvertFrame()` 直接 `libyuv::ARGBToNV12` 写进池化帧的存储里（新增 `CapturedNv12Frame::MutablePixels()` / `PixelBytes()`）；两个调用点（`drain_readback`、`deliver_cached`）改为把产出的帧直接交给 `cached_cpu`，`CopyFrom` 退化为 `Acquire + memcpy` 仅供其它调用者。原先 `nv12_frame_` 这块 scratch 只在与池同时失败时兜底，正常路径不再产生第二份 3.1 MB 拷贝。编译通过（`crossdesk` 47.6s），静态核对：帧引用从 `Acquire` 的 1 起算，`cached_cpu.reset()` 触发 `Release()`，失败分支显式释放，无泄漏或双释放。**未验证**：没有跑过实机采集（`Send egress frame age` 的前后对比需要真实会话），收益按审计估算约 0.4-0.6 ms/帧。
+  - **落地状态（E1-b，2026-12-04 已实施并提交）**：第 ② 项"多余 memcpy"已消除。做法是给 `CapturedNv12FramePool` 增加 `Acquire(width, height)`（复用原有空闲缓冲回收逻辑，只 `resize` 不做拷贝），并让 `ScreenCapturerDxgi::ConvertFrame()` 直接 `libyuv::ARGBToNV12` 写进池化帧的存储里（新增 `CapturedNv12Frame::MutablePixels()` / `PixelBytes()`）；两个调用点（`drain_readback`、`deliver_cached`）改为把产出的帧直接交给 `cached_cpu`，`CopyFrom` 退化为 `Acquire + memcpy` 仅供其它调用者。原先 `nv12_frame_` 这块 scratch 只在与池同时失败时兜底，正常路径不再产生第二份 3.1 MB 拷贝。编译通过（`crossdesk` 47.6s），静态核对：帧引用从 `Acquire` 的 1 起算，`cached_cpu.reset()` 触发 `Release()`，失败分支显式释放，无泄漏或双释放。**未验证**：没有跑过实机采集（`Send egress frame age` 的前后对比需要真实会话），收益按审计估算约 0.4-0.6 ms/帧。已补可运行用例：`apps/desktop/tests/captured_nv12_frame_pool_test.cpp`（target `captured_nv12_frame_pool_test`，33 条断言覆盖描述符平面指针/stride、奇数与零尺寸拒绝、短源缓冲拒绝、`max_cached_buffers=1` 时缓冲指针复用、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平），`xmake -y -j 12 captured_nv12_frame_pool_test` → `all 33 checks passed`；D3D 转换段（`ConvertFrame` 的 Map/ARGBRotate/ARGBToNV12）仍需实机验证。
   - 剩余三项（GPU 光标合成、`ARGBToNV12` 多线程、`intel_demand_` CPU 偏好核实）未动。
 
 ### 4.2 P1 延迟主线（严格串行）
@@ -495,3 +496,14 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | 风险与核对 | 引用计数：`Acquire` 返回 1，`cached_cpu` 的 deleter 调 `Release()`；`DXGI_ERROR_WAS_STILL_DRAWING` 早退时 `out_frame` 仍是 nullptr；编译无告警 |
 | 验证 | `xmake -y -j 12 crossdesk` → ok 47.6s；**实机未跑**，`Send egress frame age` 的前后对比待一次真实会话 |
 | 剩余 | GPU 侧光标合成（收益最大）、`ARGBToNV12` 移出 capture 线程、`intel_demand_->PrefersCpu()` 复核 |
+
+### 第十一轮（v11 → v12，池化帧用例）
+
+触发：E1-b 之后，“转换直写池化缓冲”成了正常路径，而池的布局与回收语义此前只有编译期保证——一旦 `Acquire` 少 `resize` 一次或用错容量，症状是花屏/越界，而不是编译错误。
+
+| 事项 | 结论 |
+| --- | --- |
+| 改动 | 新增 `apps/desktop/tests/captured_nv12_frame_pool_test.cpp`（独立 `main()` + `Check()` 打印）与 target `captured_nv12_frame_pool_test`（`set_default(false)`，`add_files` 加用例与被测源码） |
+| 覆盖 | 33 条断言：描述符 Y/UV 平面指针与 stride、`Acquire` 拒绝零与奇数尺寸、`CopyFrom` 拒绝空源/短源且只按几何拷贝、`max_cached_buffers=1` 时释放后的缓冲被下一次 `Acquire` 复用（指针相等）、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平 |
+| 结果 | `xmake -y -j 12 captured_nv12_frame_pool_test` → build ok 1.25s；运行输出 `all 33 checks passed`（exit 0） |
+| 未覆盖 | `ConvertFrame` 的 D3D 段（`Map`/`ARGBRotate`/`ARGBToNV12` 与光标合成）需要设备与真实桌面；实机帧龄对比仍待真实会话 |
