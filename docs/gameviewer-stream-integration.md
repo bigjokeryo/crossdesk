@@ -13,7 +13,7 @@
 > 8. **第五轮（v5 → v6，硬件路径恢复能力补查）**：`enableLTR`/`enableIntraRefresh`/`NvEncLTR` 在 `streamer.dll` 同样 0 命中，而 `ForceIntraFrame`/`IDR_INTERVAL`/`uiIntraPeriod` 在场 —— GameViewer 的**硬件路径既无 LTR 也无 intra-refresh**，丢包恢复只有"按需 IDR + 动态改 IDR 周期"。故 S3 无参考实现、属首创，加 **1-3 天 spike gate**；同时修正 S2 的交付目标与 S3 的验收门槛（原"卡顿 P95 ≤300 ms"错挂在 S2）。
 > 9. **第六轮（v6 → v7，文档与代码对齐）**：把 §4.2 S1 的行号锚点全部改写为当前树实况（`IsH264KeyFrame` 在 `:52`、放弃在 `:1460-1462`、置位在 `:1508`、丢 delta 在 `:1422-1431`、放行判定在 `:1432-1433`）；把"同步点信号走 SDP / 应用层信令"的旧描述改回已选定的 **RTP 头扩展**（并说明因此不再需要 `libs/wire` 版本协商）；旋钮计数 8 → **9**（补 `recovery_epoch_extension`）；S2 的"等放弃 ≥350 ms"标注为旧公式、配对公式现行 150-600 ms；新增**「已落地但未验证」清单**（两字节扩展从未上过真实链路、epoch 目前只挂帧不参与放行、S1-B1 单测未写）。
 > 10. **第七轮（v7 → v8，给清单第 1 条补证据）**：`minirtc/tests/` 没有任何构建入口，所谓"有测试目录"并不等于能跑；本轮新增 `minirtc_recovery_epoch_test`（xmake target，`set_default(false)`）+ `tests/rtp_packet/recovery_epoch_test.cpp`，23 条断言全过；写用例时暴露并修掉一个真实缺陷——两字节扩展的填充是**字节级**的，原实现只在 `id==0 && len==0` 时前进一字节，遇到单字节 `0x00` 填充会把下一字节当长度误读，已改为 `if (id == 0) { ++offset; continue; }`（RFC 5285 §4.3）。仍未验证：没有抓过真实报文，闭环只覆盖"自写端 ↔ 自读端"。
-> 11. **第八轮（v8 → v9，S3 spike gate 实跑：否定结论）**：`enableIntraRefresh` 在 ULL + CBR + 1080p60 包络下初始化成功、`idrPeriod` 也确实生效，但三个开启变体与关闭组的帧字节与 `intraMBCount` **无可区分差异**（差 <1%），且 `intraMBCount` 在关闭组也报 ~7600/8160（与 2.7 KB 帧长矛盾 ⇒ 该字段在本机不可信）。**S3 门禁按未通过处理、暂不排实现**；下一步改用解码侧判据（注入丢包→恢复帧数/PSNR 回正）或降级为 S1-A 短 GOP + 按需 IDR。
+> 11. **第八轮（v8 → v9，S3 spike gate 实跑：否定结论）**：`enableIntraRefresh` 在 ULL + CBR + 1080p60 包络下初始化成功、`idrPeriod` 也确实生效，但三个开启变体与关闭组的帧字节与 `intraMBCount` **无可区分差异**（差 <1%），且 `intraMBCount` 在关闭组也报 ~7600/8160（与 2.7 KB 帧长矛盾 ⇒ 该字段在本机不可信）。**S3 门禁按未通过处理、暂不排实现**；两条 intra-MB 度量（`LOCK_BITSTREAM::intraMBCount`、`nvEncGetEncodeStats`）在本机均不可用（后者 90 帧全部查询失败），只剩解码侧判据（注入丢包→恢复帧数/PSNR 回正）或降级为 S1-A 短 GOP + 按需 IDR。
 
 ## 1. 结论摘要
 
@@ -194,7 +194,8 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - `NV_ENC_CAPS_SUPPORT_INTRA_REFRESH`：H.264 = 1、HEVC = 1；`enableIntraRefresh=1` 在该包络下**初始化成功**，说明旋钮存在且被接受。
   - `idrPeriod` 确实生效（短 GOP 变体出现 2 个 IDR），但 **三个 intra-refresh 变体与关闭组在帧字节与 intra MB 计数上无可区分差异**（差 <1%）——"被接受"不等于"被使用"。
   - `intraMBCount` 本身不可信：关闭组也报每帧 ~7600/8160 个 intra MB，与 2.7 KB 的帧长自相矛盾；怀疑 `NV_ENC_LOCK_BITSTREAM` 头文件版本与运行驱动 API 版本不匹配（结构尾部字段读到了无效内存）。
-  - **结论**：spike 无法证明 intra-refresh 真的在刷新宏块，按预案判"未通过"。**在解码端证据出来之前不排 S3 实现**。二选一的后续：(a) 做解码侧判据（注入丢包→统计恢复帧数 / PSNR 回正时间），(b) 直接降级为"S1-A 短 GOP + 按需 IDR"。倾向 (a)，因为它同时给 S1-B2 提供验收数据。
+  - **第二次尝试（`nvEncGetEncodeStats`）也失败**：给 `NvEncoder` 加了 `bool GetEncodeStats(NV_ENC_STAT*)` 钩子并在每帧后查询，四个变体 90 帧**全部返回非 `NV_ENC_SUCCESS`**（`stats_ok=0`）。该 SDK 版本（`thirdparty/nvcodec/interface/nvEncodeAPI.h`，`NV_ENC_STAT_VER = NVENCAPI_STRUCT_VERSION(1)`）里没有 `enableStats` 之类的初始化开关，因此不是"少打开一个 flag"，而是本机驱动不接受这个查询。
+  - **结论**：spike 无法证明 intra-refresh 真的在刷新宏块，按预案判"未通过"。**在解码端证据出来之前不排 S3 实现**。两条现成的 intra-MB 度量（`LOCK_BITSTREAM::intraMBCount`、`nvEncGetEncodeStats`）在本机都不可用，只剩解码侧一条路：(a) H.264 解码器（MiniRTC 已有 `openh264` 解码器）回放注入丢包的码流，统计恢复帧数/回正时间；(b) 直接降级为"S1-A 短 GOP + 按需 IDR"。倾向 (a)，因为它同时给 S1-B2 提供验收数据。
 - 修正上一版：NVENC 侧 `enableLTR`/`enableIntraRefresh`/`intraRefreshPeriod`/`intraRefreshCnt` 在 `src/media/nvcodec/NvEncoderCLIOptions.h:696-706/742-746/837-844` 已暴露，且 NVENC 是远程控制主流路径 → **NVENC intra-refresh 是主路径**（滑动窗口刷新，无整帧 IDR 尖峰）。
 - 实施：
   - `enableIntraRefresh=1` + `intraRefreshPeriod≈2*帧率`、`intraRefreshCnt≈周期/步长`；与 S1-B 的"同步点下发"配对，接收端据此认定刷新完成帧。
@@ -447,5 +448,6 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | `idrPeriod` | 生效：`idrPeriod=60` 变体 90 帧出现 2 个 IDR（其余 1 个） |
 | intra-refresh 效果 | **无可区分差异**：三组开启的变体与关闭组帧字节 median 均为 2688（短 GOP 组 2713）、`intraMBCount` 合计 649148 / 649148 / 650446 / 655248，差 <1% |
 | 度量本身 | `NV_ENC_LOCK_BITSTREAM::intraMBCount` 在本机不可信：关闭组也报 ~7600/8160 per frame，与 2.7 KB 帧长矛盾（疑头文件与驱动 API 版本不匹配） |
-| 处置 | S3 **门禁按"未通过"处理**，不排实现；下一步用解码侧判据（注入丢包 → 恢复帧数 / PSNR 回正时间）复核，或降级为 S1-A 短 GOP + 按需 IDR |
-| 附带产物 | `tests/nvenc/intra_refresh_spike.cpp` + target `minirtc_nvenc_intra_refresh_spike`；只读钩子 `NvEncoder::GetLastIntraMbCount()`（供日后运行时 A/B） |
+| 第二次度量 | `nvEncGetEncodeStats`（新增 `NvEncoder::GetEncodeStats(NV_ENC_STAT*)`）四变体 90 帧**全部查询失败**（`stats_ok=0`）；SDK 无 `enableStats` 开关，无法"补一个 flag" |
+| 处置 | S3 **门禁按"未通过"处理**，不排实现；两条 intra-MB 度量都不可用，只剩解码侧判据（注入丢包 → 恢复帧数 / PSNR 回正）或降级为 S1-A 短 GOP + 按需 IDR |
+| 附带产物 | `tests/nvenc/intra_refresh_spike.cpp` + target `minirtc_nvenc_intra_refresh_spike`；只读钩子 `NvEncoder::GetLastIntraMbCount()` 与 `NvEncoder::GetEncodeStats()`（供日后换驱动/换卡复测） |
