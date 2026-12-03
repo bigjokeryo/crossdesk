@@ -145,6 +145,12 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   int64_t convert_us_accum_ = 0;
   uint64_t convert_samples_ = 0;
   int64_t path_stats_ms_ = 0;
+  // Breakdown of the readback path, reset with the same five second window.
+  int64_t rotate_us_accum_ = 0;
+  int64_t cursor_us_accum_ = 0;
+  int64_t nv12_us_accum_ = 0;
+  uint64_t map_attempt_count_ = 0;
+  uint64_t map_miss_count_ = 0;
 };
 }  // namespace crossdesk
 

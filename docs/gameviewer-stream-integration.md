@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v9，2026-12 第八轮"S3 spike gate 实跑"后）变更摘要**
+> **本版（v17，2026-12 第十六轮"采集段分段计时"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -19,6 +19,7 @@
 > 14. **第十一轮（v11 → v12，给池化帧补可运行用例）**：E1-b 把“写进池化缓冲”变成热路径后，池的布局与回收语义只剩编译期保证。新增 `apps/desktop/tests/captured_nv12_frame_pool_test.cpp`（target `captured_nv12_frame_pool_test`，独立 `main()`）用 33 条断言覆盖：描述符 Y/UV 平面指针与 stride、`Acquire`/`CopyFrom` 对奇数与零尺寸的拒绝、短源缓冲拒绝、`max_cached_buffers=1` 时的缓冲复用（指针相等）、`copy_to_nv12` 往返与短目标拒绝、`retain`/`release` 配平。`xmake -y -j 12 captured_nv12_frame_pool_test` → build ok 1.25s，运行 `all 33 checks passed`。仍**没有**覆盖 `ConvertFrame` 的 D3D 段（需设备与桌面），所以"实机帧龄"这一条依然待真实会话。
 > 15. **第十二至十四轮（v12 → v15，E1-c GPU 侧光标合成）**：按审计第 ① 项分三层落地——① `cursor_composite_rect.h` 的坐标/裁剪决策（32 条断言）；② `cursor_bitmap_renderer.h/.cpp` 把光标画进 BGRA（单色光标用 `DI_MASK` 反转 alpha，19 条断言）；③ `cursor_composite_renderer.h/.cpp` 用 D3D11 全屏三角 + alpha 混合把光标贴进渲染目标（WARP 下 17 条断言）。本轮把它接进采集路径：`DxgiNv12Frames::Init()` 为 `source_` 建 RTV 并初始化合成器，`Convert(texture, plan, bitmap)` 在 `CopyResource` 之后、`VideoProcessorBlt` 之前合成；`ScreenCapturerDxgi` 在 `CROSSDESK_GPU_CURSOR=1` 时对"光标可见"的帧改走 GPU，默认关闭。**已知局限**：光标移动时仍要 CPU 回读（未保留"干净桌面纹理"），HDR/旋转未适配，收益需要真实会话用 `Send egress frame age` 对比。
 > 16. **第十五轮（v15 → v16，把 BGRA→NV12 拆成并行分带）**：审计第 ③ 项"`ARGBToNV12` 移出采集线程"的轻量版——不搬线程，而是把整帧转换按偶数行切成最多 4 条带并行（`apps/desktop/src/screen_capturer/nv12_convert.h/.cpp`，`ConvertBgraToNv12Parallel()`），`ScreenCapturerDxgi::ConvertFrame()` 改走它。用例 `apps/desktop/tests/nv12_convert_test.cpp`（21 条断言，与单线程参考逐字节比较，含奇数高/空指针/奇数宽拒绝与 stride 大于宽度）。`crossdesk` 构建 ok 44.9 s。**未验证**：每帧起线程的开销与内存带宽上限下的实际收益。
+> 17. **第十六轮（v16 → v17，采集段分段计时）**：第十五轮实测把"`ARGBToNV12` 是大头"推翻，嫌疑转到 `Map` 回读与纹理上传，但采集器只有一个合并的 `convert_avg_us`。`ScreenCapturerDxgi` 现在按 5 s 窗口分别输出 `rotate_avg_us`/`cursor_avg_us`/`nv12_avg_us` 与 `map_miss_percent`（`Map` 返回"仍在绘制"的比例），让"回读是主要成本"这条能被同一行日志证实或证伪。
 
 ## 1. 结论摘要
 
@@ -135,6 +136,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
   - 剩余三项（GPU 光标合成、`ARGBToNV12` 多线程、`intel_demand_` CPU 偏好核实）未动。
   - **落地状态（E1-c 像素层与合成渲染器，2026-12-04）**：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 top-down 32bpp DIB 并作为 BGRA 上传；单色光标在 `DI_NORMAL` 下整幅 alpha 为 0，改以 `DI_MASK` 反转出透明度。`cursor_composite_renderer.h/.cpp` 用 D3D11 全屏三角 + 光标纹理采样 + `SRC_ALPHA/INV_SRC_ALPHA` 混合把光标画进渲染目标，按 `plan.dest` 设 scissor/viewport，绘制前后恢复 RTV/rasterizer/scissor/viewport/blend。**已接入采集路径但默认关闭**：`DxgiNv12Frames::Init()` 为 `source_` 建渲染目标视图并初始化渲染器；`Convert(texture, plan, bitmap)` 在 `CopyResource` 之后、`VideoProcessorBlt` 之前完成合成；`ScreenCapturerDxgi` 在 `CROSSDESK_GPU_CURSOR=1` 时对"光标可见"的帧改走该路径，不再强制 CPU 回读。未开启时行为与之前一致。已知局限：光标移动时仍需 CPU 回读（没有保留"干净桌面纹理"以只重合成光标），HDR/旋转未适配，合成失败只丢光标、不丢帧。
   - **落地状态（E1-c 第 ③ 项：`ARGBToNV12` 并行化，2026-12-04）**：整帧色彩转换从单线程改为按偶数行分带并行——`apps/desktop/src/screen_capturer/nv12_convert.h/.cpp` 的 `ConvertBgraToNv12Parallel()` 把画面切成最多 `min(hardware-1, 4)` 条、每条不少于 64 行的带（切点落在偶数行上，保证 NV12 的交错色度平面不被拆坏），`Nv12ConvertThreadCount()` 保守地留一个核给采集与编码；`ScreenCapturerDxgi::ConvertFrame()` 里原来的 `libyuv::ARGBToNV12` 直接调用改走它。用例 `apps/desktop/tests/nv12_convert_test.cpp`（21 条断言）把并行结果与单线程参考逐字节比较，覆盖 512 行多带、行数不被带数整除、宽度不足一条带、stride 大于宽度、奇数高与空指针拒绝、线程数落在 1..4。`xmake -y -j 12 nv12_convert_test` → `all 21 checks passed`；`crossdesk` 构建 ok。**未验证**：每帧起线程的开销（4 线程 × 60 fps）与内存带宽上限下的实际收益，仍需实机用 `Send egress frame age` 对比。
+  - **落地状态（E1 采集段分段计时，2026-12-04）**：既然实测把热点指向"回读 + 上传"，采集器自己也该有尺子。`ScreenCapturerDxgi` 现在在 5 s 窗口里累计并打印 `DXGI capture path: gpu_frames=… cpu_frames=… gpu_percent=… convert_avg_us=… rotate_avg_us=… cursor_avg_us=… nv12_avg_us=… map_miss_percent=…`——`convert_avg_us` 是整段 `ConvertFrame`，后三项分别是 `ARGBRotate`、CPU 光标合成、BGRA→NV12 的净耗时，`map_miss_percent` 是 `Map` 返回"仍在绘制"的比例（回读等待的直接度量）。这样"回读与上传是主要成本"这一条就能在同一行日志里被证伪或被证实，而不是继续靠推断。上传段（`NvEncoderD3D11::Upload`）不在采集器内，需要时用 S0-B 的发送侧帧龄相减得到。
    - **落地状态（E1-c 几何层，2026-12-04）**：第 ① 项的坐标层已抽出并可测——`apps/desktop/src/platform/windows/screen_capturer/cursor_composite_rect.h` 提供 `CursorImageMetrics()`（单色光标高度折半、热点读取）与 `PlanCursorComposite()`（虚拟屏幕坐标 → 纹理像素、热点平移、四边裁剪、越界返回不合成）。用例 `apps/desktop/tests/cursor_composite_rect_test.cpp`（32 条断言，覆盖负原点副屏、左右边缘裁剪、跨屏跳过、隐藏/空句柄、零尺寸纹理），`all 32 checks passed`。**着色器绘制与 D3D 资源管理未接**，仍需真机；HDR/旋转未适配。光标位图光栅化已抽出：`cursor_bitmap_renderer.h/.cpp` 用 GDI `DrawIconEx` 把光标画进 32-bpp BGRA（单色光标无 alpha，改用 `DI_MASK` 掩码恢复透明度），用例 `cursor_bitmap_renderer_test` 19 条断言（颜色序 BGRA、彩色光标不透明、单色掩码透明/不透明两侧、隐藏与零尺寸拒绝、按图标自身尺寸渲染）全部通过。
   - `intel_demand_->PrefersCpu()` 核实结论：它不是 Intel 专用开关，而是 minirtc 的 CPU 消费者反馈通道（`DxgiNv12Frame::Readback` 会 `RequestCpuFrames()`，2 秒内回落到 CPU 路径），**应保留**，审计第 ④ 项结案。
 
@@ -559,3 +561,14 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 | 结果 | `all 21 checks passed`；`xmake -y -j 12 crossdesk` → `build ok` 44.9 s |
 | 实测（`nv12_convert_test.exe --bench`，本机 1920×1080 × 20 次） | 单线程 0.34 ms，4 线程 0.21 ms，**1.61×**；即省下约 0.13 ms/帧。原审计里"`ARGBToNV12` 2-4 ms 是采集段主要成本"的估计**被推翻**——单帧转换本来就只有 0.34 ms，真正的成本在回读 `Map` 与纹理上传上，这也是 E1-c（把光标帧留在 GPU）比并行转换更值钱的原因 |
 | 未覆盖 | 每帧起线程的开销（上面的 0.21 ms 已含起线程，故净值仍为正但很薄）；内存带宽上限下的真实收益，需真实会话用 `Send egress frame age` 对比 |
+
+### 第十六轮（v16 → v17，采集段分段计时）
+
+触发：第十五轮的实测把"`ARGBToNV12` 是大头"推翻了，把嫌疑指向 `Map` 回读与纹理上传，但采集器此前只有一个合并的 `convert_avg_us`。
+
+| 事项 | 结论 |
+| --- | --- |
+| 改动 | `ScreenCapturerDxgi` 在同一个 5 s 窗口里新增 `rotate_us_accum_`/`cursor_us_accum_`/`nv12_us_accum_`/`map_attempt_count_`/`map_miss_count_`，日志扩为 `convert_avg_us rotate_avg_us cursor_avg_us nv12_avg_us map_miss_percent` |
+| 口径 | `convert_avg_us` 是整段 `ConvertFrame`（含 Map 失败重试后的成功那次）；三个分段是净耗时；`map_miss_percent` = `Map` 返回"仍在绘制"的次数 / 尝试次数，是回读等待的直接度量 |
+| 构建 | `xmake -y -j 12 crossdesk` → `build ok` 54.7 s（先腾空被服务占用的 `crossdesk_session_helper.exe`） |
+| 未覆盖 | 纹理解码上传段在 minirtc 内，需用 S0-B 的 `Send egress frame age` 减去采集段换算得到；字段要真实会话才有读数 |

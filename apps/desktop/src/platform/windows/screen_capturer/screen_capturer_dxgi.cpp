@@ -424,10 +424,14 @@ HRESULT ScreenCapturerDxgi::ConvertFrame(ID3D11Texture2D* staging, int frame_mon
   *cursor_embedded = false;
   D3D11_TEXTURE2D_DESC src_desc{};
   staging->GetDesc(&src_desc);
+  ++map_attempt_count_;
   D3D11_MAPPED_SUBRESOURCE mapped{};
   const HRESULT hr =
       d3d_context_->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-  if (FAILED(hr)) return hr;
+  if (FAILED(hr)) {
+    ++map_miss_count_;
+    return hr;
+  }
 
   auto pixels = static_cast<const uint8_t*>(mapped.pData);
   int stride = static_cast<int>(mapped.RowPitch);
@@ -452,9 +456,16 @@ HRESULT ScreenCapturerDxgi::ConvertFrame(ID3D11Texture2D* staging, int frame_mon
     const int rotated_width = swap_axes ? logical_height : logical_width;
     rotated_frame_.resize(static_cast<size_t>(logical_width) * logical_height *
                           4);
-    if (libyuv::ARGBRotate(pixels, stride, rotated_frame_.data(),
+    const auto rotate_start = std::chrono::steady_clock::now();
+    const int rotate_status =
+        libyuv::ARGBRotate(pixels, stride, rotated_frame_.data(),
                            rotated_width * 4, logical_width, logical_height,
-                           rotation) != 0) {
+                           rotation);
+    rotate_us_accum_ += static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - rotate_start)
+            .count());
+    if (rotate_status != 0) {
       d3d_context_->Unmap(staging, 0);
       return E_FAIL;
     }
@@ -472,9 +483,15 @@ HRESULT ScreenCapturerDxgi::ConvertFrame(ID3D11Texture2D* staging, int frame_mon
   *cursor_embedded = cursor.already_embedded;
   if (cursor.draw) {
     const auto& display = display_info_list_[frame_monitor];
-    if (const auto* composited =
-            compositor.Draw(pixels, stride, even_width, even_height,
-                            cursor.info, display.left, display.top)) {
+    const auto cursor_start = std::chrono::steady_clock::now();
+    const auto* composited =
+        compositor.Draw(pixels, stride, even_width, even_height, cursor.info,
+                        display.left, display.top);
+    cursor_us_accum_ += static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - cursor_start)
+            .count());
+    if (composited != nullptr) {
       pixels = composited;
       stride = even_width * 4;
       *cursor_embedded = true;
@@ -502,10 +519,15 @@ HRESULT ScreenCapturerDxgi::ConvertFrame(ID3D11Texture2D* staging, int frame_mon
   nv12_width_ = even_width;
   nv12_height_ = even_height;
 
+  const auto nv12_start = std::chrono::steady_clock::now();
   const int converted = ConvertBgraToNv12Parallel(
       pixels, stride, even_width, even_height, destination, even_width,
       destination + static_cast<size_t>(even_width) * even_height, even_width,
       nv12_convert_threads_);
+  nv12_us_accum_ += static_cast<int64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - nv12_start)
+          .count());
 
   d3d_context_->Unmap(staging, 0);
   if (converted != 0 && out_frame != nullptr && *out_frame != nullptr) {
@@ -557,13 +579,35 @@ void ScreenCapturerDxgi::CaptureLoop() {
                                                 static_cast<double>(convert_samples_);
         LOG_INFO(
             "DXGI capture path: gpu_frames={} cpu_frames={} gpu_percent={:.1f} "
-            "convert_avg_us={:.0f}",
-            gpu_path_frames_, cpu_path_frames_, gpu_percent, convert_avg_us);
+            "convert_avg_us={:.0f} rotate_avg_us={:.0f} cursor_avg_us={:.0f} "
+            "nv12_avg_us={:.0f} map_miss_percent={:.1f}",
+            gpu_path_frames_, cpu_path_frames_, gpu_percent, convert_avg_us,
+            convert_samples_ == 0
+                ? 0.0
+                : static_cast<double>(rotate_us_accum_) /
+                      static_cast<double>(convert_samples_),
+            convert_samples_ == 0
+                ? 0.0
+                : static_cast<double>(cursor_us_accum_) /
+                      static_cast<double>(convert_samples_),
+            convert_samples_ == 0
+                ? 0.0
+                : static_cast<double>(nv12_us_accum_) /
+                      static_cast<double>(convert_samples_),
+            map_attempt_count_ == 0
+                ? 0.0
+                : static_cast<double>(map_miss_count_) * 100.0 /
+                      static_cast<double>(map_attempt_count_));
       }
       gpu_path_frames_ = 0;
       cpu_path_frames_ = 0;
       convert_us_accum_ = 0;
       convert_samples_ = 0;
+      rotate_us_accum_ = 0;
+      cursor_us_accum_ = 0;
+      nv12_us_accum_ = 0;
+      map_attempt_count_ = 0;
+      map_miss_count_ = 0;
     }
     if (frame) {
       callback_(nullptr, frame->width * frame->height * 3 / 2, frame->width,
