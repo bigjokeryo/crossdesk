@@ -513,6 +513,35 @@ void ScreenCapturerDxgi::CaptureLoop() {
     }
     const auto* frame = cached_gpu ? cached_gpu->Descriptor()
                                    : cached_cpu ? cached_cpu->Descriptor() : nullptr;
+    if (cached_gpu) {
+      ++gpu_path_frames_;
+    } else {
+      ++cpu_path_frames_;
+    }
+    const int64_t now_ms = static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    if (now_ms - path_stats_ms_ >= 5000) {
+      path_stats_ms_ = now_ms;
+      const uint64_t total = gpu_path_frames_ + cpu_path_frames_;
+      if (total > 0) {
+        const double gpu_percent =
+            static_cast<double>(gpu_path_frames_) * 100.0 / static_cast<double>(total);
+        const double convert_avg_us = convert_samples_ == 0
+                                          ? 0.0
+                                          : static_cast<double>(convert_us_accum_) /
+                                                static_cast<double>(convert_samples_);
+        LOG_INFO(
+            "DXGI capture path: gpu_frames={} cpu_frames={} gpu_percent={:.1f} "
+            "convert_avg_us={:.0f}",
+            gpu_path_frames_, cpu_path_frames_, gpu_percent, convert_avg_us);
+      }
+      gpu_path_frames_ = 0;
+      cpu_path_frames_ = 0;
+      convert_us_accum_ = 0;
+      convert_samples_ = 0;
+    }
     if (frame) {
       callback_(nullptr, frame->width * frame->height * 3 / 2, frame->width,
                 frame->height, stream_id.c_str(), frame);
@@ -632,8 +661,16 @@ void ScreenCapturerDxgi::CaptureLoop() {
       const auto& slot = readback_[read_slot_];
       const auto cursor = read_cursor(slot.cursor_embedded);
       bool embedded = false;
+      const auto convert_start = std::chrono::steady_clock::now();
       const HRESULT hr = ConvertFrame(slot.texture.Get(), frame_monitor, cursor,
                                       &embedded, cursor_compositor);
+      if (SUCCEEDED(hr)) {
+        convert_us_accum_ += static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - convert_start)
+                .count());
+        ++convert_samples_;
+      }
       if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         // An idle desktop may never submit another copy. Submit outstanding
         // work and retry this same slot at the next tick without blocking.
@@ -675,8 +712,16 @@ void ScreenCapturerDxgi::CaptureLoop() {
       }
       bool embedded = cached_gpu ? cursor.already_embedded : cached_cursor_embedded;
       if (!cached_gpu && (redraw || (cursor.draw && !embedded))) {
+        const auto convert_start = std::chrono::steady_clock::now();
         const HRESULT hr = ConvertFrame(last_read.texture.Get(), frame_monitor,
                                         cursor, &embedded, cursor_compositor);
+        if (SUCCEEDED(hr)) {
+          convert_us_accum_ += static_cast<int64_t>(
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                  std::chrono::steady_clock::now() - convert_start)
+                  .count());
+          ++convert_samples_;
+        }
         if (FAILED(hr)) {
           if (hr != DXGI_ERROR_WAS_STILL_DRAWING) cached_frame_valid = false;
           return;

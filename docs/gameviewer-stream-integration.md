@@ -117,6 +117,12 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 - 若有落地：补 D3D11 纹理直通（`MiniRtcSendVideoFrame` 的 native descriptor），省 1080p60 每帧 3-8 ms memcpy 与一次内存带宽争用。
 - 同批顺手项（见 S7）：`nvcodec` 初始化后调 NVAPI `SetProcessGPUSchedulingPriority` + exe manifest 补 `NvOptimusEnablement`/`AmdPowerXpressRequestHighPerformance` 全局，防笔记本集显饿死编码队列。
 - 与 S0 的耦合：E1 的验收正好是 S0 里 `capture→encode_submit` 那一段，所以两者并行做最省事。
+- **落地状态（E1 审计完成，2026-12-04）**：结论比预期好一半、差一半。
+  - **零拷贝链路已经存在且能用**：`apps/desktop/src/platform/windows/screen_capturer/dxgi_nv12_frames.cpp:87-90` 把 DXGI duplication 的桌面纹理直接包成 `MiniRtcNativeVideoFrameD3D11Nv12`（`texture_` + shared handle），minirtc 侧 `src/media/nvcodec/nv_encoder_d3d11.cpp:98-118` 走 `OpenShared()` → `RegisterResource(NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX)` 直接喂 NVENC，只在首次打 `NVENC consuming shared DXGI NV12 textures directly`。这一段无需改动。
+  - **但只有"不画光标"的帧才走它**：`screen_capturer_dxgi.cpp:703-707` 的条件是 `!cursor.draw && gpu_frames_ && (!intel_demand_ || intel_demand_->TryNative())`。`FrameCursor::draw`（`:50-53`）在"显示光标 + 光标不在采集纹理里 + 指针在本屏"时为真——**远程控制恰恰是这个场景的常态**，所以默认路径是 CPU 中转：`QueueReadback` 把桌面纹理 `CopyResource` 到 STAGING（`:400-410`）→ `Map`（`:422`）→ `libyuv::ARGBToNV12` 整帧 CPU 色彩转换（`:486-489`）→ `CapturedNv12FramePool::CopyFrom` 再整帧 `memcpy` 一次（`apps/desktop/src/screen_capturer/captured_nv12_frame.cpp:80-81`）→ NVENC `Upload()` 把 CPU NV12 传回 D3D11 纹理（`nv_encoder_d3d11.cpp:127-150`）。
+  - 每帧代价：一次 `CopyResource`（GPU，便宜）+ Map 往返（`:422` 用 `D3D11_MAP_FLAG_DO_NOT_WAIT`，读不到就下一轮，稳态约 0.3-1 ms）+ `ARGBToNV12`（1080p 单线程约 2-4 ms，是本段主要成本）+ 3.1 MB memcpy（约 0.4-0.6 ms）+ 上传纹理（约 1-2 ms）。折算到 60 fps 是 4-8 ms/帧，占 16.6 ms 预算的 25-45%。
+  - **修复按性价比排序**（均未实施，待 S0 尺子出基线后再动手）：①GPU 侧合成光标（像素着色器把光标贴进 NV12 纹理），把 `draw` 从"降级条件"里彻底移除——收益最大，改动在采集器内部、不碰 minirtc 接口；②去掉 `captured_nv12_frame.cpp:81` 那次多余 memcpy（`nv12_frame_` 已经在 CPU，pool 只是为了生命周期，可改成引用计数/双缓冲）；③`ARGBToNV12` 移到编码任务或分块多线程，降 capture 线程占用；④`intel_demand_` 的 CPU 偏好（`:663` `PrefersCpu()`）要单独核实是否仍在需要，Intel 机型上它会把本来能走 GPU 的帧也拽回 CPU。
+  - 加上 S0-B 的 `Send egress frame age`，这四条改动的前后差别可以直接在同一把尺子上读出来（该指标天然包含采集侧拷贝、Map、转换与上传）。
 
 ### 4.2 P1 延迟主线（严格串行）
 

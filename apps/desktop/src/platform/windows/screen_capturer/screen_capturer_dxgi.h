@@ -123,6 +123,14 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   int nv12_width_ = 0;
   int nv12_height_ = 0;
   std::vector<uint8_t> rotated_frame_;
+  // E1 audit: how often the capture path falls back to the CPU detour and what
+  // that detour costs. The GPU path is the zero-copy one; every CPU frame is a
+  // candidate for compositing the cursor on the GPU instead.
+  uint64_t gpu_path_frames_ = 0;
+  uint64_t cpu_path_frames_ = 0;
+  int64_t convert_us_accum_ = 0;
+  uint64_t convert_samples_ = 0;
+  int64_t path_stats_ms_ = 0;
 };
 }  // namespace crossdesk
 
