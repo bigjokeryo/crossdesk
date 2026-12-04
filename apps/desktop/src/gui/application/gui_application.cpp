@@ -5839,6 +5839,17 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
     main->set_settings_tab(1);
     return false;
   }
+  const bool login_credentials_changed =
+      (has_endpoint &&
+       (std::string(main->get_server_host()) != config_center_->GetSignalServerHost() ||
+        *ParsePort(main->get_server_port()) != config_center_->GetSignalServerPort())) ||
+      (has_endpoint
+           ? (std::string(main->get_server_account()) != config_center_->GetServerAccountUsername() ||
+              std::string(main->get_server_account_password()) !=
+                  config_center_->GetServerAccountPassword())
+           : (!config_center_->GetServerAccountUsername().empty() ||
+              !config_center_->GetServerAccountPassword().empty())) ||
+      main->get_self_hosted_enabled() != config_center_->IsSelfHosted();
   if ((has_endpoint && config_center_->SetServerEndpoint(
           std::string(main->get_server_host()), *ParsePort(main->get_server_port())) != 0) ||
       config_center_->SetServerAccount(
@@ -5856,6 +5867,14 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   // Saved account settings must reach the running login exchange; otherwise a
   // reconnect keeps sending the previous (possibly empty) account.
   SetLoginServerAccount();
+  // The server account gate only runs on login. Reconnecting here makes a
+  // wrong or empty password show up immediately instead of leaving the
+  // previous session looking connected.
+  if (login_credentials_changed) {
+    LOG_INFO("Login credentials changed: reconnecting the host signaling session");
+    if (ForceSignalReconnect(false) != 0)
+      LOG_WARN("Signal reconnect after a credential change was refused");
+  }
 
   if (config_center_->SetIpDirectEnabled(main->get_ip_direct_enabled_draft()) != 0) {
     if (wall_changed && !previous_wall.Save(shared_wall_path))
