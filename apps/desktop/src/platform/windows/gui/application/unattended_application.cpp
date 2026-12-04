@@ -79,7 +79,11 @@ int GuiApplication::RunUnattended(void* stop_event, void* heartbeat) {
     }
     if (now >= next_status_check) {
       next_status_check = now + 250;
-      const bool online = signal_connected_.load();
+      // The account gate only runs at login, so a rejected credential leaves the
+      // socket open. Publishing that as online would hide a wrong password.
+      const bool account_rejected =
+          peer_events_ && !peer_events_->Login().AccountError().empty();
+      const bool online = signal_connected_.load() && !account_rejected;
       const auto identity = settings_.ActiveIdentity();
       if (now >= next_status_heartbeat || online != published_online ||
           identity != published_identity) {

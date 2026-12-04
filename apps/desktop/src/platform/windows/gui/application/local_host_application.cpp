@@ -107,7 +107,15 @@ void GuiRuntime::PublishLocalHostStatus() {
     std::lock_guard lock(password_change_mutex_);
     password_pending = password_change_pending_ || credential_recovery_in_progress_;
   }
-  Json status{{"op", "status"}, {"online", signal_connected_.load()},
+  // A rejected login leaves the websocket open, so the host must not report
+  // itself online: the account gate only runs at login and the service has
+  // no other way to notice that its credentials are wrong.
+  const std::string account_error =
+      peer_events_ ? peer_events_->Login().AccountError() : std::string{};
+  const bool account_rejected = !account_error.empty();
+  Json status{{"op", "status"},
+      {"online", signal_connected_.load() && !account_rejected},
+      {"account_error", account_error},
       {"identity", settings_.ActiveIdentity()}, {"self_hosted", config_center_->IsSelfHosted()},
       {"controllers", std::move(controllers)},
       {"capture", screen_capturer_is_started_ && host_capture_tick_ != 0 &&
