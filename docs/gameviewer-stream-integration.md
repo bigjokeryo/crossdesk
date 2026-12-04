@@ -337,6 +337,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 - **落地状态（首帧第一段打点，2026-12-04）**：`rtp_video_receiver.cpp` 在第一个 RTP 包到达时记下时刻，第一帧交给解码器时打一次 `First frame: wire_to_frame=…ms size=… keyframe=…`——这是"首帧时间"里**可归因于接收侧**的那一段（等关键帧 + 装配）。发送侧（采集→编码→出网）用 S0-B 的帧龄反推，中间的解码与呈现由桌面端 `video_latency.h` 的 `received→presented` 覆盖。三段合起来才是完整首帧账本；在此之前 S6 的验收只有"首帧时间 ↓"一个数，无法定位。
 - **落地状态（发送侧首帧，2026-12-04）**：`ice_transport_controller.cpp` 在 `StreamContext` 记首帧送入编码器的时刻，编码回调第一次触发时打 `First frame: submit_to_encode=…ms keyframe=…`——即**编码器冷启动**（首个 IDR 的编码耗时）那一段。与接收侧的 `wire_to_frame`、S0-B 的 `Send egress frame age`、桌面端 `received→presented` 拼起来，"首帧时间"第一次能被拆到段。注意 `EncodedFrame::EncodedTimestamp()` 在 Windows 编码器里没人写（只有 Android 写），所以不能靠帧自带时间戳反推，必须像这样在回调里取当前时刻。
 - **落地状态（建链段，2026-12-04）**：`ice_transport_controller.cpp` 在构造时记 `link_began_ms_`，ICE 首次 READY 记 `ice_ready_ms_`，DTLS 握手完成记 `dtls_ready_ms_`，传输首次可用时打一次 `Link setup: ice=…ms dtls=…ms total=…ms relay=…`。三段与首帧两段拼起来，S6 的"首帧慢"可以定位到建链、编码冷启动、线上还是呈现。
+- **落地状态（编码器预创建，2026-12-04）**：`ice_transport_controller.cpp` 新增 `PreCreateVideoEncodersOnReady()`，在 `UpdateMediaTransportState()` 首次判定传输可用时调用——按协商桌面分辨率（`video_resolution_width_/height_` → `FitVideoResolution` 两步，与首帧路径同一套公式）在编码队列里预创建各视频流编码器，把 MFT/NVENC 激活与码流配置从"首帧 submit-to-encode"路径挪到"等第一帧采集"的并行窗口里。首帧仍走 `PrepareEncodeResolutionForFrame`，分辨率不符时按既有 settings-change 路径重配，帧路径不新增约束；`force_i_frame` 与 S0-B 打点不受影响。验证方式：连接后对比 `First frame: submit_to_encode` 与 `WMF encode cold start: duration` 两段（后者应基本不变，前者应下降约编码器激活段）。
 
 #### E5 GPU 型号策略表（0.5 周）
 
