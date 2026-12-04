@@ -361,6 +361,10 @@ int ConfigCenter::CommitIni(bool warn_only) {
 
 int ConfigCenter::StoreValues(
     std::initializer_list<std::pair<const char*, std::string>> values) {
+  // Staged settings only live in memory until the connection is verified;
+  // the in-memory ini must keep the committed values so a failed validation
+  // leaves the file and every later read untouched.
+  if (!persist_enabled_) return 0;
   std::vector<std::pair<const char*, std::optional<std::string>>> previous;
   for (const auto& value : values) {
     const char* old = ini_->GetValue(section_, value.first, nullptr);
@@ -409,6 +413,9 @@ int ConfigCenter::Save() {
     ini_->Delete(section_, "server_account_username");
     ini_->Delete(section_, "server_account_password");
   }
+  // Authorization-code login was removed: drop the keys left by older builds.
+  ini_->Delete(section_, "server_auth_code");
+  ini_->Delete(section_, "server_auth_method");
 
   ini_->SetBoolValue(section_, "enable_autostart", enable_autostart_);
   ini_->SetBoolValue(section_, "enable_daemon", enable_daemon_);
@@ -593,7 +600,7 @@ int ConfigCenter::MirrorHostIpPolicy(bool only) {
 int ConfigCenter::SetScreenKeyframeIntervalSeconds(int seconds) {
   const int clamped = ClampScreenKeyframeIntervalSeconds(seconds);
   if (screen_keyframe_interval_s_.load() == clamped) return 0;
-  if (StoreValues({{\"screen_keyframe_interval_s\", std::to_string(clamped)}}) != 0) {
+  if (StoreValues({{"screen_keyframe_interval_s", std::to_string(clamped)}}) != 0) {
     return -1;
   }
   screen_keyframe_interval_s_.store(clamped);
@@ -669,8 +676,18 @@ int ConfigCenter::SetSelfHosted(bool enabled) {
 
 int ConfigCenter::SetServerAccount(const std::string& username,
                                    const std::string& password) {
+  // An empty pair clears the account when the user switches to authorization
+  // code login; a password without a username is never valid.
+  if (username.empty()) {
+    if (!password.empty()) return -1;
+    if (StoreValues({{"server_account_username", ""},
+                     {"server_account_password", ""}}) != 0) return -1;
+    server_account_username_.clear();
+    server_account_password_.clear();
+    return 0;
+  }
   // Match the server-side account rules so both sides reject the same input.
-  if (username.empty() || username.size() > 32) return -1;
+  if (username.size() > 32) return -1;
   for (const char c : username) {
     if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
           (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-'))
@@ -1044,7 +1061,7 @@ void ConfigCenter::ApplyTransportTuning(MiniRtcParams* params) const {
   if (keyframe_interval_frames > 0) {
     LOG_INFO("Screen key-frame anchor: interval_frames={} source={}", keyframe_interval_frames,
              ReadTransportOverride("CROSSDESK_TRANSPORT_KEYFRAME_INTERVAL") > 0 ? "environment"
-                                                                              : "config");
+                                                                               : "config");
   }
   params->nack_max_retries =
       ReadTransportOverride("CROSSDESK_TRANSPORT_NACK_MAX_RETRIES");
@@ -1060,7 +1077,10 @@ void ConfigCenter::ApplyTransportTuning(MiniRtcParams* params) const {
       ReadTransportOverride("CROSSDESK_TRANSPORT_PACER_QUEUE_TIME_LIMIT_MS");
   params->adaptive_recovery_retries =
       ReadTransportOverride("CROSSDESK_TRANSPORT_ADAPTIVE_RECOVERY_RETRIES");
+  params->recovery_epoch_extension =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_RECOVERY_EPOCH_EXTENSION");
 }
+
 bool ConfigCenter::IsForceRelay() const {
   return turn_mode_ == TURN_MODE::FORCE_UDP || turn_mode_ == TURN_MODE::FORCE_TCP;
 }
@@ -1077,8 +1097,6 @@ std::string ConfigCenter::GetDefaultServerHost() const {
   return signal_server_host_default_;
 }
 
-  params->recovery_epoch_extension =
-      ReadTransportOverride("CROSSDESK_TRANSPORT_RECOVERY_EPOCH_EXTENSION");
 int ConfigCenter::GetDefaultSignalServerPort() const {
   return server_port_default_;
 }

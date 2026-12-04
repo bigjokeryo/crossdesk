@@ -137,7 +137,8 @@ class ConfigCenter {
   }
   // Returns 0 on success, -1 when the value could not be persisted. The
   // caller must restart the stream for the new period to take effect.
-  int SetScreenKeyframeIntervalSeconds(int seconds);  bool IsForceRelay() const;
+  int SetScreenKeyframeIntervalSeconds(int seconds);
+  bool IsForceRelay() const;
   bool IsEnableSrtp() const;
   std::string GetSignalServerHost() const;
   int GetSignalServerPort() const;
@@ -165,6 +166,12 @@ class ConfigCenter {
 
   int Load(LoadMode mode = LoadMode::RepairFile);
   int Save();
+  // A staged settings change must be verified before it reaches config.ini.
+  // While persistence is disabled every setter only updates the in-memory
+  // values; Save() commits the verified state and setting is restored on
+  // failure without touching the file.
+  void SetPersistEnabled(bool enabled) { persist_enabled_ = enabled; }
+  bool IsPersistEnabled() const { return persist_enabled_; }
   // Only connection/admission preferences cross into the SYSTEM host profile.
   std::string ExportSharedHostConfig(std::optional<bool> ip_only = {}) const;
   // The protected machine snapshot is authoritative for the SYSTEM host.
@@ -182,6 +189,7 @@ class ConfigCenter {
   struct IniStorage;
   std::unique_ptr<IniStorage> ini_;
   const char* section_ = "Settings";
+  bool persist_enabled_ = true;
 
   LANGUAGE language_ = LANGUAGE::SYSTEM;
   CONNECTION_MODE connection_mode_ = CONNECTION_MODE::DEVICE_ID;
