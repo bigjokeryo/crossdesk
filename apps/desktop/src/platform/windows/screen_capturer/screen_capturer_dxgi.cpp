@@ -68,8 +68,14 @@ struct ScreenCapturerDxgi::FrameCursor {
 
 ScreenCapturerDxgi::ScreenCapturerDxgi(const std::atomic<int>* live_frame_rate)
     : live_frame_rate_(live_frame_rate) {
+  // GPU cursor compositing is the default; it keeps cursor-visible frames off
+  // the CPU readback path (map + convert + re-upload, several ms per frame at
+  // 1080p60). CROSSDESK_GPU_CURSOR=0 falls back to the legacy CPU path, and
+  // rotation/HDR outputs or a failed Recomposite() fall back per frame.
   const char* gpu_cursor = std::getenv("CROSSDESK_GPU_CURSOR");
-  gpu_cursor_compositing_ = gpu_cursor != nullptr && gpu_cursor[0] == '1';
+  gpu_cursor_compositing_ = !(gpu_cursor != nullptr && gpu_cursor[0] == '0');
+  LOG_INFO("DXGI: cursor compositing mode: {}",
+           gpu_cursor_compositing_ ? "gpu" : "cpu");
 }
 ScreenCapturerDxgi::~ScreenCapturerDxgi() {
   Destroy();

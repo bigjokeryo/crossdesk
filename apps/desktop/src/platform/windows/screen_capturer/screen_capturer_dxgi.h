@@ -116,9 +116,10 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   uint64_t duplication_generation_ = 0;
   bool software_cursor_output_ = false;
   // Compose the cursor into the BGRA staging texture on the GPU instead of
-  // reading the frame back. Off by default until a real session has compared
-  // the two paths; set CROSSDESK_GPU_CURSOR=1 to try it.
-  bool gpu_cursor_compositing_ = false;
+  // reading the frame back. On by default; rotation/HDR outputs and a failed
+  // Recomposite() fall back to the CPU path per frame. Set
+  // CROSSDESK_GPU_CURSOR=0 to force the legacy CPU path.
+  bool gpu_cursor_compositing_ = true;
   int last_logged_cursor_embedding_ = -1;
 
   std::atomic<bool> running_{false};
