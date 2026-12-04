@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v32，2026-12 第三十一轮"S5 实验手册"后）变更摘要**
+> **本版（v33，2026-12 第三十二轮"S4/S6/E1-c 收口与实测"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -35,6 +35,7 @@
 > 30. **第二十九轮（v29 → v30，等关键帧的 P95）**：接收侧保留最近 64 次等待时长，日志追加 p50/p95；S1 验收里"P95 ≤ 2 s"从此可直接读出。
 > 31. **第三十一轮（v31 → v32，S5 实验手册）**：新增 `scripts/s5_runbook.md` 与 `s5_capture.ps1`/`s5_quality.ps1`，把"本机当被控端、日志在 AppData、每轮必须重启"写死；顺带修正 `latency_report.ps1` 示例路径。
 > 31. **第三十轮（v30 → v31，E1 第 ④ 项收口）**：`PrefersCpu()` 保留并计数，`DXGI capture path` 行尾 `driver_cpu=` 说明这条回退是否还在触发。
+> 32. **第三十二轮（v32 → v33，S4/S6/E1-c 收口与实测）**：S4 旋钮收口——openh264 线程数按 `min(clamp(像素/1.5M,2,4),核数/2)`、`encoder_min_qp`/`encoder_max_qp`（0=内置 18/34，clamp[10,51]）；WMF 硬编在 CBR 下不接受 QP 上限，被忽略的旋钮现在显式打 `WMF hardware encoder ignores QP range`。S6 新增 `PreCreateVideoEncodersOnReady()`：transport ready 即在 task queue 里预建 MFT/NVENC，把激活挪出首帧路径（`SubmitMediaFlowToChannel: wait_ms` 相应下降）。E1-c GPU 光标合成**默认开启**（`CROSSDESK_GPU_CURSOR=0` 才回 CPU），并新增归因计数 `DXGI gpu-cursor gate: skips[disabled={} no_gpu_frames={} unsupported={} intel_demand={} plan_failed={} bitmap_failed={}]`。**首次实测（4K@60 光标场景，SYSTEM unattended 日志）**：`DXGI: cursor compositing mode: gpu`、`DXGI capture path: gpu_frames=1811 cpu_frames=0 gpu_percent=100.0 driver_cpu=0 avg_us=638`（对照旧 CPU 路径 cpu_frames=300、每帧回读+转换 4-8 ms）、gate skips 全 0、`Send egress frame age avg=12.5 p95=19.9`。日志位于 `%LOCALAPPDATA%\CrossDesk\logs\unattended\`（SYSTEM 侧即 systemprofile 同路径），`wsl-tools\copy_system_log.cmd` 一键拷出。
 
 ## 1. 结论摘要
 
