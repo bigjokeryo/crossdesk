@@ -916,6 +916,21 @@ export component MainWindow inherits Window {
     in property <bool> connection-validating: false;
     in-out property <string> connection-password: "";
     in-out property <bool> connection-remember-password: false;
+    // Device login gate: the server asks for a slide puzzle before it accepts
+    // the first login from this device. The panel is driven from C++.
+    in property <bool> captcha-open: false;
+    in property <bool> captcha-busy: false;
+    in property <image> captcha-master;
+    in property <image> captcha-tile;
+    in property <length> captcha-image-width: 300px;
+    in property <length> captcha-image-height: 220px;
+    in property <length> captcha-tile-width: 64px;
+    in property <length> captcha-tile-height: 64px;
+    in property <length> captcha-tile-y: 0px;
+    in-out property <length> captcha-tile-x: 0px;
+    in property <string> captcha-status-text: "";
+    in property <string> captcha-hint-text: "";
+    in property <string> captcha-refresh-text: "";
     in property <bool> permission-dialog-open: false;
     in property <bool> mac-permission-settings-visible: false;
     in property <bool> permission-migration-running: false;
@@ -1036,6 +1051,9 @@ export component MainWindow inherits Window {
     callback connection-cancel;
     callback connection-acknowledge;
     callback connection-submit-password(string, bool);
+    callback captcha-submit(length);
+    callback captcha-refresh;
+    callback captcha-cancel;
     callback reset-remote-id;
     callback request-screen-recording-permission;
     callback request-accessibility-permission;
@@ -3385,6 +3403,93 @@ export component MainWindow inherits Window {
                 if !root.prompt-password-required && !root.prompt-pending: WorkbenchButton {
                     primary: true; text: UiStrings.ok;
                     clicked => { root.connection-acknowledge(); }
+                }
+            }
+        }
+    }
+
+    // Device login puzzle. The server serves the images and accepts the ticket
+    // over the same TLS listener as the signaling websocket.
+    if root.captcha-open: Rectangle {
+        background: #15223850;
+        z: 49;
+        TouchArea { clicked => { focus-sink.focus(); } }
+        WorkbenchCard {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: max(320px, root.captcha-image-width + 40px);
+            height: captcha-content.preferred-height;
+            captcha-content := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: root.captcha-status-text;
+                    color: WorkbenchStyle.text;
+                    font-size: 16px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.captcha-hint-text;
+                    color: WorkbenchStyle.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    width: root.captcha-image-width;
+                    height: root.captcha-image-height;
+                    clip: true;
+                    background: #0b1220;
+                    border-radius: UiRadius.control;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.captcha-master;
+                        image-fit: fill;
+                    }
+                    Image {
+                        x: root.captcha-tile-x;
+                        y: root.captcha-tile-y;
+                        width: root.captcha-tile-width;
+                        height: root.captcha-tile-height;
+                        source: root.captcha-tile;
+                        image-fit: fill;
+                    }
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        enabled: !root.captcha-busy;
+                        property <length> grab-offset: 0px;
+                        pointer-event(event) => {
+                            if event.button == PointerEventButton.left
+                                && event.kind == PointerEventKind.down {
+                                self.grab-offset = self.mouse-x - root.captcha-tile-x;
+                            } else if event.button == PointerEventButton.left
+                                && event.kind == PointerEventKind.up {
+                                root.captcha-submit(root.captcha-tile-x);
+                            }
+                        }
+                        moved => {
+                            if self.pressed {
+                                root.captcha-tile-x = min(
+                                    max(0px, self.mouse-x - self.grab-offset),
+                                    root.captcha-image-width - root.captcha-tile-width);
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: end;
+                    WorkbenchButton {
+                        text: root.captcha-refresh-text;
+                        enabled: !root.captcha-busy;
+                        clicked => { root.captcha-refresh(); }
+                    }
+                    WorkbenchButton {
+                        text: UiStrings.cancel;
+                        clicked => { root.captcha-cancel(); }
+                    }
                 }
             }
         }

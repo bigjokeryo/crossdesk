@@ -63,6 +63,7 @@
 #include "rendering/video_geometry.h"
 #include "rendering/video_frame_diagnostics.h"
 #include "runtime/privacy_control_state.h"
+#include "runtime/captcha_client.h"
 #if _WIN32
 #include <windows.h>
 
@@ -383,6 +384,18 @@ HICON LoadSlintTrayIcon() {
 
 slint::SharedString UiText(std::string_view value) {
   return slint::SharedString(value);
+}
+
+slint::Image CaptchaImage(const std::vector<std::uint8_t>& rgba, int width,
+                          int height) {
+  if (width <= 0 || height <= 0) return {};
+  const auto expected = static_cast<std::size_t>(width) *
+                        static_cast<std::size_t>(height) * 4u;
+  if (rgba.size() < expected) return {};
+  slint::SharedPixelBuffer<slint::Rgba8Pixel> pixels(
+      static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+  std::memcpy(pixels.begin(), rgba.data(), expected);
+  return slint::Image(std::move(pixels));
 }
 
 slint::SharedString LocalDateTime(int64_t seconds) {
@@ -1251,6 +1264,25 @@ struct GuiApplication::SlintUi {
 #endif
   std::future<feedback::ExportResult> diagnostic_export;
   std::string diagnostic_saved_path;
+  // Device login puzzle. The challenge/verify HTTP calls run on a detached
+  // worker; results are collected from the futures on the UI thread. The epoch
+  // discards answers that belong to a challenge that is no longer on screen.
+  struct CaptchaChallengeTask {
+    uint64_t epoch = 0;
+    std::future<captcha_client::ChallengeResult> result;
+  };
+  struct CaptchaVerifyTask {
+    uint64_t epoch = 0;
+    std::future<captcha_client::VerifyResult> result;
+  };
+  std::optional<CaptchaChallengeTask> captcha_challenge_task;
+  std::optional<CaptchaVerifyTask> captcha_verify_task;
+  uint64_t captcha_epoch = 0;
+  std::string captcha_base_url;
+  std::string captcha_error;
+  std::chrono::steady_clock::time_point captcha_retry_at{};
+  bool captcha_panel_shown = false;
+  captcha_client::Challenge captcha_challenge;
   WindowDragState main_drag, gallery_drag;
   int main_native_titlebar_attempts = 30;
   int gallery_native_titlebar_attempts = 0;
@@ -2116,6 +2148,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     }
 #endif
     LOG_INFO("Signal reconnect requested from the status bar");
+    captcha_suppressed_ = false;
     if (ForceSignalReconnect(register_device) != 0) {
       LOG_WARN("Signal reconnect could not be started");
       offline_warning_text_ = localization::host_reconnect_failed[localization_language_index_];
@@ -2491,6 +2524,9 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     props->rejoin_ = true;
     need_to_rejoin_ = true;
   });
+  main->on_captcha_submit([this](float tile_x) { SubmitCaptcha(tile_x); });
+  main->on_captcha_refresh([this] { RefreshCaptcha(); });
+  main->on_captcha_cancel([this] { CancelCaptcha(); });
   main->on_open_permissions([this, main] {
 #ifdef __APPLE__
     mac_permission_dialog_dismissed_ = false;
@@ -3277,6 +3313,7 @@ void GuiApplication::Tick() {
   SyncMainWindow();
   SyncGallery();
   SyncConnectionDialog();
+  SyncCaptchaDialog();
   SyncPlatformDialogs();
   // A background or obstructed launch must not consume the first presentation.
   if (ui_->main->get_release_welcome_pending() &&
@@ -4279,6 +4316,206 @@ void GuiApplication::SyncConnectionDialog() {
   } else if (!password_required) {
     ui_->connection_password_initialized = false;
   }
+}
+
+std::string GuiApplication::CaptchaBaseUrl() const {
+  if (!config_center_) return {};
+  const bool self_hosted = config_center_->IsSelfHosted();
+  std::string host = self_hosted ? config_center_->GetSignalServerHost()
+                                 : config_center_->GetDefaultServerHost();
+  const int port = self_hosted ? config_center_->GetSignalServerPort()
+                               : config_center_->GetDefaultSignalServerPort();
+  // The puzzle endpoints live beside the signaling websocket, so the configured
+  // host may carry the signaling path; only the origin is needed here.
+  const auto path = host.find_first_of("/?");
+  if (path != std::string::npos) host.resize(path);
+  if (host.empty() || port <= 0 || port > 65535) return {};
+  return "https://" + host + ":" + std::to_string(port);
+}
+
+void GuiApplication::RefreshCaptcha() {
+  if (!ui_) return;
+  ui_->captcha_epoch++;
+  ui_->captcha_challenge = {};
+  ui_->captcha_error.clear();
+  ui_->captcha_retry_at = std::chrono::steady_clock::time_point{};
+}
+
+void GuiApplication::SubmitCaptcha(float tile_x) {
+  if (!ui_ || ui_->captcha_challenge.challenge_id.empty() ||
+      ui_->captcha_verify_task) {
+    return;
+  }
+  if (!CaptchaStatus().required) return;
+  const auto base_url = ui_->captcha_base_url.empty() ? CaptchaBaseUrl()
+                                                     : ui_->captcha_base_url;
+  if (base_url.empty()) return;
+  const auto challenge_id = ui_->captcha_challenge.challenge_id;
+  const int answer_x = static_cast<int>(std::lround(std::max(0.0f, tile_x)));
+  const int answer_y = ui_->captcha_challenge.display_y;
+  ui_->captcha_challenge.challenge_id.clear();
+  ui_->captcha_error.clear();
+  ui_->captcha_epoch++;
+  auto task = std::packaged_task<captcha_client::VerifyResult()>(
+      [base_url, challenge_id, answer_x, answer_y] {
+        return captcha_client::VerifyAnswer(base_url, challenge_id, answer_x,
+                                            answer_y);
+      });
+  SlintUi::CaptchaVerifyTask pending;
+  pending.epoch = ui_->captcha_epoch;
+  pending.result = task.get_future();
+  ui_->captcha_verify_task = std::move(pending);
+  std::thread(std::move(task)).detach();
+  LOG_INFO("Submitting the puzzle answer: x={} y={}", answer_x, answer_y);
+}
+
+void GuiApplication::CancelCaptcha() {
+  // Drop the gated login and the signal peer, and hide the puzzle until the
+  // user explicitly asks to connect again.
+  captcha_suppressed_ = true;
+  CancelDeviceCaptcha();
+  CloseConnectionPeer();
+  if (!ui_) return;
+  ui_->captcha_epoch++;
+  ui_->captcha_challenge = {};
+  ui_->captcha_challenge_task.reset();
+  ui_->captcha_verify_task.reset();
+  ui_->captcha_error.clear();
+  for (const auto& window : {ui_->main, ui_->wall}) {
+    window->set_captcha_open(false);
+  }
+  ui_->captcha_panel_shown = false;
+}
+
+void GuiApplication::SyncCaptchaDialog() {
+  if (!ui_) return;
+  const int language = localization_language_index_;
+  const auto title = localization::Literal("请完成安全验证", language);
+  const auto hint = localization::Literal("拖动拼图块到缺口位置", language);
+  const auto verifying = localization::Literal("正在校验，请稍候", language);
+  const auto unavailable = localization::Literal("验证服务不可用，请稍后重试", language);
+  const auto failed = localization::Literal("验证未通过，请再次拖动拼图块", language);
+  const auto refresh_text = localization::Literal("换一张拼图", language);
+
+  const auto status = CaptchaStatus();
+  if (!status.required || captcha_suppressed_) {
+    ui_->captcha_challenge = {};
+    ui_->captcha_challenge_task.reset();
+    ui_->captcha_verify_task.reset();
+    ui_->captcha_error.clear();
+    if (ui_->captcha_panel_shown) {
+      for (const auto& window : {ui_->main, ui_->wall}) {
+        window->set_captcha_open(false);
+      }
+      ui_->captcha_panel_shown = false;
+    }
+    return;
+  }
+
+  // Collect the challenge fetched by the worker thread.
+  if (ui_->captcha_challenge_task &&
+      ui_->captcha_challenge_task->result.wait_for(std::chrono::seconds(0)) ==
+          std::future_status::ready) {
+    auto result = ui_->captcha_challenge_task->result.get();
+    ui_->captcha_challenge_task.reset();
+    if (result.ok()) {
+      ui_->captcha_challenge = std::move(result.challenge);
+      const auto& challenge = ui_->captcha_challenge;
+      const auto master = CaptchaImage(challenge.master_rgba,
+                                       challenge.image_width,
+                                       challenge.image_height);
+      const auto tile = CaptchaImage(challenge.tile_rgba, challenge.tile_width,
+                                     challenge.tile_height);
+      for (const auto& window : {ui_->main, ui_->wall}) {
+        window->set_captcha_master(master);
+        window->set_captcha_tile(tile);
+        window->set_captcha_image_width(
+            static_cast<float>(challenge.image_width));
+        window->set_captcha_image_height(
+            static_cast<float>(challenge.image_height));
+        window->set_captcha_tile_width(
+            static_cast<float>(challenge.tile_width));
+        window->set_captcha_tile_height(
+            static_cast<float>(challenge.tile_height));
+        window->set_captcha_tile_x(static_cast<float>(challenge.display_x));
+        window->set_captcha_tile_y(static_cast<float>(challenge.display_y));
+      }
+      ui_->captcha_error.clear();
+    } else {
+      ui_->captcha_error = result.status ==
+                                   captcha_client::ChallengeResult::Status::disabled
+                               ? unavailable
+                               : failed;
+      const int wait = std::max(result.retry_after, 2);
+      ui_->captcha_retry_at =
+          std::chrono::steady_clock::now() + std::chrono::seconds(wait);
+    }
+  }
+
+  // Collect the verify result and, on success, resend the device login with the
+  // one-time puzzle ticket on the same signaling connection.
+  if (ui_->captcha_verify_task &&
+      ui_->captcha_verify_task->result.wait_for(std::chrono::seconds(0)) ==
+          std::future_status::ready) {
+    auto result = ui_->captcha_verify_task->result.get();
+    ui_->captcha_verify_task.reset();
+    if (result.ok()) {
+      ui_->captcha_challenge = {};
+      if (!CompleteDeviceCaptcha(result.ticket)) {
+        ui_->captcha_error = failed;
+        ui_->captcha_retry_at = std::chrono::steady_clock::now() +
+                                std::chrono::seconds(2);
+      }
+    } else {
+      ui_->captcha_error = result.status ==
+                                   captcha_client::VerifyResult::Status::busy
+                               ? unavailable
+                               : failed;
+      ui_->captcha_challenge = {};
+      const int wait = std::max(result.retry_after, 1);
+      ui_->captcha_retry_at =
+          std::chrono::steady_clock::now() + std::chrono::seconds(wait);
+    }
+  }
+
+  // Fetch a challenge when the panel is waiting for one. While the puzzle
+  // ticket is being exchanged for a login the server owns the connection, so
+  // do not pre-fetch another puzzle.
+  const auto now = std::chrono::steady_clock::now();
+  if (!status.submitted && !ui_->captcha_challenge_task &&
+      ui_->captcha_challenge.challenge_id.empty() &&
+      !ui_->captcha_verify_task && now >= ui_->captcha_retry_at) {
+    const auto base_url = CaptchaBaseUrl();
+    if (base_url.empty()) {
+      ui_->captcha_error = unavailable;
+      ui_->captcha_retry_at = now + std::chrono::seconds(5);
+    } else {
+      ui_->captcha_base_url = base_url;
+      ui_->captcha_epoch++;
+      auto task = std::packaged_task<captcha_client::ChallengeResult()>(
+          [base_url] { return captcha_client::FetchChallenge(base_url); });
+      SlintUi::CaptchaChallengeTask pending;
+      pending.epoch = ui_->captcha_epoch;
+      pending.result = task.get_future();
+      ui_->captcha_challenge_task = std::move(pending);
+      std::thread(std::move(task)).detach();
+    }
+  }
+
+  const bool busy = ui_->captcha_verify_task.has_value();
+  const bool loading = ui_->captcha_challenge_task.has_value();
+  const auto status_text =
+      !ui_->captcha_error.empty() ? ui_->captcha_error : title;
+  const auto hint_text =
+      status.submitted || busy || loading ? verifying : hint;
+  for (const auto& window : {ui_->main, ui_->wall}) {
+    window->set_captcha_status_text(UiText(status_text));
+    window->set_captcha_hint_text(UiText(hint_text));
+    window->set_captcha_refresh_text(UiText(refresh_text));
+    window->set_captcha_busy(busy || loading || status.submitted);
+    window->set_captcha_open(true);
+  }
+  ui_->captcha_panel_shown = true;
 }
 
 void GuiApplication::SyncPlatformDialogs() {
@@ -6188,6 +6425,7 @@ void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
 }
 
 void GuiApplication::ConnectFromUi(const std::string& input) {
+  captcha_suppressed_ = false;
   ui_->gallery_auth_id.clear();
   if (input.rfind("lan-", 0) == 0) {
     if (!LanAvailable()) return;

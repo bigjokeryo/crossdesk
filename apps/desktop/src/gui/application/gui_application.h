@@ -109,6 +109,11 @@ private:
   void SaveGalleryWindowState();
   void SyncAnnouncements();
   void SyncConnectionDialog();
+  void SyncCaptchaDialog();
+  void SubmitCaptcha(float tile_x);
+  void RefreshCaptcha();
+  void CancelCaptcha();
+  std::string CaptchaBaseUrl() const;
   void SyncPlatformDialogs();
   void SyncStreamWindows();
   void InitializeStreamWindow(StreamView& view);
@@ -195,6 +200,9 @@ private:
   std::atomic<bool> video_present_queued_{false};
   std::atomic<bool> video_present_enabled_{false};
   SignalConnectionIndicator signal_connection_indicator_;
+  // Set when the user dismisses the device login puzzle; cleared by an explicit
+  // connect or signal reconnect request.
+  bool captcha_suppressed_ = false;
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
   bool use_xwayland_gui_ = false;
   bool use_x11_custom_titlebar_ = false;
