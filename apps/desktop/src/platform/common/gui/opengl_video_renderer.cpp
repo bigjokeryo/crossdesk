@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -340,6 +341,14 @@ struct OpenGlVideoRenderer::Impl {
   std::string uploaded_stream;
   uint64_t uploaded_sequence = 0;
   VideoLatencyFrame uploaded_timing;
+
+  // Cost window over the CPU materialisation of decoded D3D11 frames (the
+  // AMD readback path). Guarded by frames.mutex: SubmitNativeFrame holds it
+  // around the whole materialise branch.
+  uint64_t readback_us_total = 0;
+  uint64_t readback_us_max = 0;
+  uint64_t readback_samples = 0;
+  int64_t readback_log_ms = 0;
 
 #if CROSSDESK_OPENGL_CUDA_INTEROP
   enum class CudaUploadResult {
@@ -1251,8 +1260,33 @@ OpenGlVideoRenderer::SubmitResult OpenGlVideoRenderer::SubmitNativeFrame(
     const size_t required_size =
         static_cast<size_t>(native->width) * native->height * 3U / 2U;
     target->bytes.resize(required_size);
-    if (native->copy_to_nv12(native->owner, target->bytes.data(),
-                             target->bytes.size()) != 0) {
+    const auto readback_start = std::chrono::steady_clock::now();
+    const int readback_result = native->copy_to_nv12(
+        native->owner, target->bytes.data(), target->bytes.size());
+    const auto readback_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                 std::chrono::steady_clock::now() - readback_start)
+                                 .count();
+    if (readback_result == 0) {
+      impl_->readback_us_total += static_cast<uint64_t>(readback_us);
+      impl_->readback_samples += 1;
+      impl_->readback_us_max = std::max(impl_->readback_us_max,
+                                        static_cast<uint64_t>(readback_us));
+      const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count();
+      if (now_ms - impl_->readback_log_ms >= 5000) {
+        if (impl_->readback_log_ms != 0) {
+          LOG_INFO("GL NV12 readback: avg_us={} max_us={} samples={}",
+                   impl_->readback_us_total / impl_->readback_samples,
+                   impl_->readback_us_max, impl_->readback_samples);
+        }
+        impl_->readback_us_total = 0;
+        impl_->readback_us_max = 0;
+        impl_->readback_samples = 0;
+        impl_->readback_log_ms = now_ms;
+      }
+    }
+    if (readback_result != 0) {
       target->bytes.clear();
       target->native_frame.Reset();
       target->valid = false;
