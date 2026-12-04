@@ -3314,6 +3314,17 @@ void GuiApplication::Tick() {
   SyncGallery();
   SyncConnectionDialog();
   SyncCaptchaDialog();
+  // Resume the connection request that was deferred while the device login
+  // waited for the puzzle. CaptchaStatus() turns non-required only after the
+  // gated login has been accepted, so this cannot loop back on the panel.
+  if (captcha_pending_connect_) {
+    if (!CaptchaStatus().required) {
+      const std::string input = std::move(*captcha_pending_connect_);
+      captcha_pending_connect_.reset();
+      LOG_INFO("Resuming the deferred connect after the device login");
+      ConnectFromUi(input);
+    }
+  }
   SyncPlatformDialogs();
   // A background or obstructed launch must not consume the first presentation.
   if (ui_->main->get_release_welcome_pending() &&
@@ -4374,6 +4385,7 @@ void GuiApplication::CancelCaptcha() {
   // pending on the still open websocket, and the next connect or reconnect
   // shows the puzzle again instead of racing a fresh login against it.
   captcha_suppressed_ = true;
+  captcha_pending_connect_.reset();
   if (!ui_) return;
   ui_->captcha_epoch++;
   ui_->captcha_challenge = {};
@@ -6446,9 +6458,11 @@ void GuiApplication::ConnectFromUi(const std::string& input) {
     return;
   }
   // The device login is still gated: any join sent now would race the puzzle
-  // retry on the same unauthenticated connection. Show the puzzle again.
+  // retry on the same unauthenticated connection. Show the puzzle again and
+  // remember the request so the connection resumes once the login is done.
   if (const auto captcha = CaptchaStatus(); captcha.required) {
     captcha_suppressed_ = false;
+    captcha_pending_connect_ = input;
     LOG_INFO("Connect deferred until the device login puzzle is solved");
     return;
   }

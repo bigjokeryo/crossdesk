@@ -203,6 +203,8 @@ private:
   // Set when the user dismisses the device login puzzle; cleared by an explicit
   // connect or signal reconnect request.
   bool captcha_suppressed_ = false;
+  // Connection request parked while the device login waited for the puzzle.
+  std::optional<std::string> captcha_pending_connect_;
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
   bool use_xwayland_gui_ = false;
   bool use_x11_custom_titlebar_ = false;
