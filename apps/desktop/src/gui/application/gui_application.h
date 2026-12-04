@@ -224,6 +224,7 @@ private:
   std::optional<ServerTrustTask> server_trust_task_;
   uint64_t server_trust_epoch_ = 0;
   bool server_trust_prompted_ = false;
+  int server_trust_failures_ = 0;
   std::chrono::steady_clock::time_point server_trust_retry_at_{};
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
   bool use_xwayland_gui_ = false;

@@ -4382,17 +4382,26 @@ void GuiApplication::SyncServerTrust() {
     const auto result = server_trust_task_->result.get();
     server_trust_task_.reset();
     if (!result.ok) {
+      ++server_trust_failures_;
       LOG_WARN("Cannot read the self-hosted server certificate: {}",
                result.error);
+      if (server_trust_failures_ >= 3) {
+        // The server may use a public CA chain; stop probing until the saved
+        // server changes.
+        server_trust_prompted_ = true;
+        LOG_WARN("Giving up on the self-hosted server certificate probe");
+      }
       server_trust_retry_at_ = now + std::chrono::seconds(15);
       return;
     }
+    server_trust_failures_ = 0;
     if (IsRootTrustedByMachine(result.info.root_der) ||
         IsRootTrustedByUser(result.info.root_der)) {
       // The interactive process may already trust it while the SYSTEM host
       // does not; only the machine store matters for the persistent host.
       if (IsRootTrustedByMachine(result.info.root_der)) {
         LOG_INFO("Self-hosted server root is trusted by this machine");
+        server_trust_prompted_ = true;
         return;
       }
       LOG_WARN(
@@ -6279,6 +6288,7 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   if (login_credentials_changed) {
     // A different server may present a different root certificate; ask again.
     server_trust_prompted_ = false;
+    server_trust_failures_ = 0;
     server_trust_retry_at_ = std::chrono::steady_clock::time_point{};
     LOG_INFO("Login credentials changed: reconnecting the host signaling session");
     if (ForceSignalReconnect(false) != 0)
