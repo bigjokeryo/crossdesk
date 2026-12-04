@@ -45,7 +45,10 @@ inline void LogVideoFrameDiagnostics(
   // Stages describe events in this window, so a frame may cross a boundary.
   // Native GPU completions and actual presentations remain separate counts.
   // Drawable waits cover committed frames only, excluding nil/idle outcomes.
-  LOG_DEBUG("Video frame pipeline: remote={} display={} window_ms={} final={} "
+  // INFO, not DEBUG: this is the only receiver-side render gauge that
+  // survives in release logs, and it is the counterpart of the sender's
+  // "Send egress frame age" and the decoder's "Decode pipeline".
+  LOG_INFO("Video frame pipeline: remote={} display={} window_ms={} final={} "
             "received={} accepted={} replaced={} busy={} committed={} "
             "gpu_completed={} presented={} render_ticks={} "
             "timer_late_avg_ms={} timer_late_max_ms={} "
