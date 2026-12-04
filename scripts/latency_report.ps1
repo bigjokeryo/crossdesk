@@ -10,6 +10,7 @@
     Send egress frame age        capture -> wire, per path
     DXGI capture path            GPU/CPU split and per-stage cost
     NVENC upload                 texture upload cost (CUDA builds only)
+    Decode pipeline              receiver submit -> decoded output
     Awaiting keyframe            how long the receiver waited for an IDR
     Recovery retry budget        adaptive retry switches
     Recovery hard deadline ...   schedules truncated by the deadline cap
@@ -45,6 +46,7 @@ function To-Num([string]$text, [double]$fallback = 0) {
 
 # Path -> last egress sample, and the worst average seen for that path.
 $egress = @{}
+$decode = @{}
 $capture = $null
 $upload = $null
 $keyframe = $null
@@ -73,6 +75,29 @@ foreach ($line in $lines) {
         }
         else {
             $row = $egress[$name]
+            $row.AvgMs = $avg
+            $row.P95Ms = $p95
+            $row.Samples = $count
+            if ($avg -gt $row.PeakAvgMs) { $row.PeakAvgMs = $avg }
+            if ($p95 -gt $row.PeakP95Ms) { $row.PeakP95Ms = $p95 }
+        }
+        continue
+    }
+
+    $m = [regex]::Match($line, 'Decode pipeline: channel=(\S+) avg_ms=([\d.]+) p95_ms=([\d.]+) samples=(\d+)')
+    if ($m.Success) {
+        $name = $m.Groups[1].Value
+        if ($Channel -ne '' -and $name -ne $Channel) { continue }
+        $avg = To-Num $m.Groups[2].Value
+        $p95 = To-Num $m.Groups[3].Value
+        $count = [int]$m.Groups[4].Value
+        if (-not $decode.ContainsKey($name)) {
+            $decode[$name] = [pscustomobject]@{
+                Channel = $name; AvgMs = $avg; P95Ms = $p95; Samples = $count; PeakAvgMs = $avg; PeakP95Ms = $p95
+            }
+        }
+        else {
+            $row = $decode[$name]
             $row.AvgMs = $avg
             $row.P95Ms = $p95
             $row.Samples = $count
@@ -203,6 +228,11 @@ else {
     Write-Host '== egress frame age: no samples (is the log from a release build with a live session?) =='
 }
 
+if ($decode.Count -gt 0) {
+    Write-Host '== decode pipeline (receiver submit -> decoded output) =='
+    $decode.Values | Sort-Object Channel | Format-Table Channel, AvgMs, P95Ms, PeakAvgMs, PeakP95Ms, Samples -AutoSize
+}
+
 if ($null -ne $capture) {
     Write-Host '== DXGI capture path (last line) =='
     Write-Host ("  frames gpu={0} cpu={1} ({2:N1}% shared texture)" -f $capture.GpuFrames, $capture.CpuFrames, $capture.GpuPercent)
@@ -266,6 +296,6 @@ if ($null -ne $firstFrame) {
     }
 }
 
-if ($egress.Count -eq 0 -and $null -eq $capture -and $null -eq $upload -and $null -eq $keyframe -and $retrySwitches -eq 0 -and $null -eq $link -and $null -eq $firstFrame) {
+if ($egress.Count -eq 0 -and $decode.Count -eq 0 -and $null -eq $capture -and $null -eq $upload -and $null -eq $keyframe -and $retrySwitches -eq 0 -and $null -eq $link -and $null -eq $firstFrame) {
     Write-Host 'no latency gauge lines found in this log'
 }
