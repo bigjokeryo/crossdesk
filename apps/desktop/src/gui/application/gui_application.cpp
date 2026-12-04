@@ -1070,6 +1070,19 @@ void DragWindow(WindowHandle& component, int phase, float mouse_x,
   state.last_local_y = mouse_y;
 }
 
+#ifdef _WIN32
+std::wstring WideFromUtf8(const std::string& text) {
+  if (text.empty()) return {};
+  const int length =
+      MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+  if (length <= 1) return {};
+  std::wstring wide(static_cast<size_t>(length - 1), L'\0');
+  if (MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wide.data(), length) <= 0)
+    return {};
+  return wide;
+}
+#endif
+
 }  // namespace
 
 struct GuiApplication::StreamView {
@@ -3314,6 +3327,7 @@ void GuiApplication::Tick() {
   SyncGallery();
   SyncConnectionDialog();
   SyncCaptchaDialog();
+  SyncServerTrust();
   // Resume the connection request that was deferred while the device login
   // waited for the puzzle. CaptchaStatus() turns non-required only after the
   // gated login has been accepted, so this cannot loop back on the panel.
@@ -4330,19 +4344,131 @@ void GuiApplication::SyncConnectionDialog() {
 }
 
 std::string GuiApplication::CaptchaBaseUrl() const {
-  if (!config_center_) return {};
-  const bool self_hosted = config_center_->IsSelfHosted();
-  std::string host = self_hosted ? config_center_->GetSignalServerHost()
-                                 : config_center_->GetDefaultServerHost();
-  const int port = self_hosted ? config_center_->GetSignalServerPort()
-                               : config_center_->GetDefaultSignalServerPort();
-  // The puzzle endpoints live beside the signaling websocket, so the configured
-  // host may carry the signaling path; only the origin is needed here.
-  const auto path = host.find_first_of("/?");
-  if (path != std::string::npos) host.resize(path);
-  if (host.empty() || port <= 0 || port > 65535) return {};
+  std::string host;
+  int port = 0;
+  if (!SelfHostServerEndpoint(&host, &port)) return {};
   return "https://" + host + ":" + std::to_string(port);
 }
+
+bool GuiApplication::SelfHostServerEndpoint(std::string* host, int* port) const {
+  if (!config_center_ || host == nullptr || port == nullptr) return false;
+  const bool self_hosted = config_center_->IsSelfHosted();
+  std::string configured = self_hosted ? config_center_->GetSignalServerHost()
+                                       : config_center_->GetDefaultServerHost();
+  const int configured_port = self_hosted
+                                  ? config_center_->GetSignalServerPort()
+                                  : config_center_->GetDefaultSignalServerPort();
+  // The puzzle and trust endpoints live beside the signaling websocket, so the
+  // configured host may carry the signaling path; only the origin is needed.
+  const auto path = configured.find_first_of("/?");
+  if (path != std::string::npos) configured.resize(path);
+  if (configured.empty() || configured_port <= 0 || configured_port > 65535)
+    return false;
+  *host = configured;
+  *port = configured_port;
+  return true;
+}
+
+void GuiApplication::SyncServerTrust() {
+#if defined(_WIN32)
+  if (!ui_ || !managed_host_frontend_ || !config_center_ ||
+      !config_center_->IsSelfHosted())
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  if (server_trust_task_) {
+    if (server_trust_task_->result.wait_for(std::chrono::seconds(0)) !=
+        std::future_status::ready)
+      return;
+    const auto result = server_trust_task_->result.get();
+    server_trust_task_.reset();
+    if (!result.ok) {
+      LOG_WARN("Cannot read the self-hosted server certificate: {}",
+               result.error);
+      server_trust_retry_at_ = now + std::chrono::seconds(15);
+      return;
+    }
+    if (IsRootTrustedByMachine(result.info.root_der) ||
+        IsRootTrustedByUser(result.info.root_der)) {
+      // The interactive process may already trust it while the SYSTEM host
+      // does not; only the machine store matters for the persistent host.
+      if (IsRootTrustedByMachine(result.info.root_der)) {
+        LOG_INFO("Self-hosted server root is trusted by this machine");
+        return;
+      }
+      LOG_WARN(
+          "Self-hosted server root is only trusted for this user; the "
+          "persistent host cannot verify it");
+    }
+    if (server_trust_prompted_) return;
+    server_trust_prompted_ = true;
+    ShowServerTrustPrompt(result.info);
+    return;
+  }
+  if (server_trust_prompted_ || now < server_trust_retry_at_) return;
+  std::string host;
+  int port = 0;
+  if (!SelfHostServerEndpoint(&host, &port)) return;
+  server_trust_epoch_++;
+  auto task = std::make_shared<std::packaged_task<ServerTrustResult()>>(
+      [host, port] { return FetchServerTrust(host, port); });
+  ServerTrustTask pending;
+  pending.epoch = server_trust_epoch_;
+  pending.result = task->get_future();
+  server_trust_task_ = std::move(pending);
+  std::thread([task] { (*task)(); }).detach();
+#endif
+}
+
+#ifdef _WIN32
+void GuiApplication::ShowServerTrustPrompt(const ServerTrustInfo& info) {
+  const std::wstring endpoint = WideFromUtf8(info.endpoint);
+  const std::wstring subject = WideFromUtf8(info.subject);
+  const std::wstring fingerprint = WideFromUtf8(info.fingerprint_sha256);
+  std::wstring text =
+      L"自托管服务器 " + endpoint + L" 的证书由自签名根证书签发，"
+      L"本机（系统）尚未信任它，因此守护进程无法登录。\n\n证书主题：" +
+      subject + L"\nSHA-256 指纹：" + fingerprint + L"\n\n"
+      L"是否把该根证书安装到“本机”信任库（需要管理员权限，只需一次）？\n\n"
+      L"CrossDesk must trust this server's root certificate so the background "
+      L"host can sign in. Install it into the machine trust store?";
+  const int answer = MessageBoxW(nullptr, text.c_str(), L"CrossDesk",
+                                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 |
+                                     MB_SETFOREGROUND);
+  if (answer != IDYES) {
+    LOG_INFO("User declined the self-hosted server trust prompt");
+    return;
+  }
+  std::string error;
+  if (!IsProcessElevated()) {
+    const std::string arguments = "--trust-server " + info.endpoint;
+    if (!RelaunchElevated(arguments, &error)) {
+      LOG_WARN("Cannot request elevation for the server trust: {}", error);
+      MessageBoxW(nullptr, WideFromUtf8(error).c_str(), L"CrossDesk",
+                  MB_OK | MB_ICONERROR);
+      return;
+    }
+    MessageBoxW(nullptr,
+                L"已请求管理员权限。请在系统弹窗中确认，装上证书后守护进程"
+                L"会自动重试连接。",
+                L"CrossDesk", MB_OK | MB_ICONINFORMATION);
+    return;
+  }
+  if (!InstallRootForMachine(info.root_der, &error)) {
+    LOG_ERROR("Cannot install the self-hosted server root: {}", error);
+    MessageBoxW(nullptr, WideFromUtf8(error).c_str(), L"CrossDesk",
+                MB_OK | MB_ICONERROR);
+    return;
+  }
+  LOG_INFO("Installed the self-hosted server root: {}",
+           info.fingerprint_sha256);
+  if (managed_host_frontend_) {
+    SendLocalHostCommand({{"op", "reconnect"}});
+  }
+  MessageBoxW(nullptr,
+              L"根证书已安装到本机信任库，正在重新连接服务器。",
+              L"CrossDesk", MB_OK | MB_ICONINFORMATION);
+}
+#endif
 
 void GuiApplication::RefreshCaptcha() {
   if (!ui_) return;
@@ -4386,6 +4512,7 @@ void GuiApplication::CancelCaptcha() {
   // shows the puzzle again instead of racing a fresh login against it.
   captcha_suppressed_ = true;
   captcha_pending_connect_.reset();
+  captcha_ticket_pending_ = false;
   if (!ui_) return;
   ui_->captcha_epoch++;
   ui_->captcha_challenge = {};
@@ -4410,6 +4537,7 @@ void GuiApplication::SyncCaptchaDialog() {
 
   const auto status = CaptchaStatus();
   if (!status.required || captcha_suppressed_) {
+    captcha_ticket_pending_ = false;
     ui_->captcha_challenge = {};
     ui_->captcha_challenge_task.reset();
     ui_->captcha_verify_task.reset();
@@ -4472,7 +4600,21 @@ void GuiApplication::SyncCaptchaDialog() {
     ui_->captcha_verify_task.reset();
     if (result.ok()) {
       ui_->captcha_challenge = {};
-      if (!CompleteDeviceCaptcha(result.ticket)) {
+      bool retried = false;
+#ifdef _WIN32
+      if (managed_host_frontend_) {
+        // The persistent host owns the signal login: hand the one-time ticket to
+        // it over the local host channel instead of this proxy peer.
+        captcha_ticket_pending_ = true;
+        retried = SendLocalHostCommand(
+            {{"op", "captcha_ticket"}, {"ticket", result.ticket}});
+        if (!retried) captcha_ticket_pending_ = false;
+      } else
+#endif
+      {
+        retried = CompleteDeviceCaptcha(result.ticket);
+      }
+      if (!retried) {
         ui_->captcha_error = failed;
         ui_->captcha_retry_at = std::chrono::steady_clock::now() +
                                 std::chrono::seconds(2);
@@ -4493,7 +4635,8 @@ void GuiApplication::SyncCaptchaDialog() {
   // ticket is being exchanged for a login the server owns the connection, so
   // do not pre-fetch another puzzle.
   const auto now = std::chrono::steady_clock::now();
-  if (!status.submitted && !ui_->captcha_challenge_task &&
+  if (!status.submitted && !captcha_ticket_pending_ &&
+      !ui_->captcha_challenge_task &&
       ui_->captcha_challenge.challenge_id.empty() &&
       !ui_->captcha_verify_task && now >= ui_->captcha_retry_at) {
     const auto base_url = CaptchaBaseUrl();
@@ -4515,15 +4658,15 @@ void GuiApplication::SyncCaptchaDialog() {
 
   const bool busy = ui_->captcha_verify_task.has_value();
   const bool loading = ui_->captcha_challenge_task.has_value();
+  const bool submitted = status.submitted || captcha_ticket_pending_;
   const auto status_text =
       !ui_->captcha_error.empty() ? ui_->captcha_error : title;
-  const auto hint_text =
-      status.submitted || busy || loading ? verifying : hint;
+  const auto hint_text = submitted || busy || loading ? verifying : hint;
   for (const auto& window : {ui_->main, ui_->wall}) {
     window->set_captcha_status_text(UiText(status_text));
     window->set_captcha_hint_text(UiText(hint_text));
     window->set_captcha_refresh_text(UiText(refresh_text));
-    window->set_captcha_busy(busy || loading || status.submitted);
+    window->set_captcha_busy(busy || loading || submitted);
     window->set_captcha_open(true);
   }
   ui_->captcha_panel_shown = true;
@@ -6134,6 +6277,9 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   // wrong or empty password show up immediately instead of leaving the
   // previous session looking connected.
   if (login_credentials_changed) {
+    // A different server may present a different root certificate; ask again.
+    server_trust_prompted_ = false;
+    server_trust_retry_at_ = std::chrono::steady_clock::time_point{};
     LOG_INFO("Login credentials changed: reconnecting the host signaling session");
     if (ForceSignalReconnect(false) != 0)
       LOG_WARN("Signal reconnect after a credential change was refused");

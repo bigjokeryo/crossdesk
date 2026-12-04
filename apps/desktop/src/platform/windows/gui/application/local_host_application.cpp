@@ -113,9 +113,13 @@ void GuiRuntime::PublishLocalHostStatus() {
   const std::string account_error =
       peer_events_ ? peer_events_->Login().AccountError() : std::string{};
   const bool account_rejected = !account_error.empty();
+  const auto captcha = peer_events_ ? peer_events_->Login().Captcha()
+                                    : DeviceLogin::CaptchaStatus{};
   Json status{{"op", "status"},
       {"online", signal_connected_.load() && !account_rejected},
       {"account_error", account_error},
+      {"captcha_required", captcha.required},
+      {"captcha_retry_after", captcha.retry_after},
       {"identity", settings_.ActiveIdentity()}, {"self_hosted", config_center_->IsSelfHosted()},
       {"controllers", std::move(controllers)},
       {"capture", screen_capturer_is_started_ && host_capture_tick_ != 0 &&
@@ -342,6 +346,14 @@ void GuiApplication::TickLocalHost() {
             config_center_->UsePersistedHostIpPolicy(only);
             if (only) StopIdConnections();
             local_host_profile_dirty_ = true;
+          }
+          PublishLocalHostStatus();
+        } else if (op == "captcha_ticket") {
+          // The user solved the slide puzzle in the GUI; retry this host's
+          // gated device login on the still open signaling connection.
+          const auto ticket = message.value("ticket", std::string{});
+          if (!CompleteDeviceCaptcha(ticket)) {
+            LOG_WARN("Cannot apply the puzzle ticket to the host device login");
           }
           PublishLocalHostStatus();
         } else if (op == "config") {

@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,6 +22,7 @@
 #include "rendering/video_geometry.h"
 #include "runtime/cursor_state_provider.h"
 #include "runtime/gui_runtime.h"
+#include "runtime/server_trust.h"
 
 namespace crossdesk {
 
@@ -114,6 +116,11 @@ private:
   void RefreshCaptcha();
   void CancelCaptcha();
   std::string CaptchaBaseUrl() const;
+  bool SelfHostServerEndpoint(std::string* host, int* port) const;
+  void SyncServerTrust();
+#ifdef _WIN32
+  void ShowServerTrustPrompt(const ServerTrustInfo& info);
+#endif
   void SyncPlatformDialogs();
   void SyncStreamWindows();
   void InitializeStreamWindow(StreamView& view);
@@ -205,6 +212,19 @@ private:
   bool captcha_suppressed_ = false;
   // Connection request parked while the device login waited for the puzzle.
   std::optional<std::string> captcha_pending_connect_;
+  // Set while the solved puzzle ticket is being handed to the persistent host.
+  bool captcha_ticket_pending_ = false;
+  // Self-hosted servers sign their own certificates. The SYSTEM host can only
+  // verify them when the root is installed in the machine trust store, so the
+  // GUI (which owns the UAC elevation) checks it once and offers to install it.
+  struct ServerTrustTask {
+    uint64_t epoch = 0;
+    std::future<ServerTrustResult> result;
+  };
+  std::optional<ServerTrustTask> server_trust_task_;
+  uint64_t server_trust_epoch_ = 0;
+  bool server_trust_prompted_ = false;
+  std::chrono::steady_clock::time_point server_trust_retry_at_{};
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
   bool use_xwayland_gui_ = false;
   bool use_x11_custom_titlebar_ = false;

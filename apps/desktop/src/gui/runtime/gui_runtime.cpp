@@ -283,6 +283,17 @@ void GuiRuntime::SetLoginServerAccount() {
 }
 
 DeviceLogin::CaptchaStatus GuiRuntime::CaptchaStatus() {
+#ifdef _WIN32
+  if (managed_host_frontend_) {
+    // The persistent host owns the signaling login, so the login gate arrives
+    // in its status heartbeat instead of this process's proxy peer.
+    DeviceLogin::CaptchaStatus status;
+    status.required = local_host_status_.values.value("captcha_required", false);
+    status.retry_after =
+        local_host_status_.values.value("captcha_retry_after", 0);
+    return status;
+  }
+#endif
   std::shared_ptr<PeerEventHandler> events;
   {
     std::unique_lock lock(remote_sessions_mutex_);
@@ -292,6 +303,14 @@ DeviceLogin::CaptchaStatus GuiRuntime::CaptchaStatus() {
 }
 
 bool GuiRuntime::CompleteDeviceCaptcha(const std::string& ticket) {
+#ifdef _WIN32
+  if (managed_host_frontend_) {
+    // The persistent host owns the login; the frontend forwards the ticket over
+    // the local host channel instead of this proxy peer.
+    LOG_WARN("The persistent host owns the device login; use the local host channel");
+    return false;
+  }
+#endif
   MiniRtcPeerPtr* peer = nullptr;
   std::shared_ptr<PeerEventHandler> events;
   {

@@ -235,6 +235,19 @@ function setup_targets()
         add_files("apps/desktop/src/gui/runtime/device_identity_store.cpp")
         add_files("apps/desktop/src/gui/runtime/trusted_devices.cpp")
 
+    target("server_trust_test")
+        set_kind("binary")
+        set_default(false)
+        set_languages("c++20")
+        add_packages("openssl3")
+        add_includedirs("apps/desktop/src/gui")
+        add_includedirs("apps/desktop/src")
+        add_files("apps/desktop/tests/server_trust_test.cpp")
+        add_files("apps/desktop/src/gui/runtime/server_trust.cpp")
+        if is_os("windows") then
+            add_links("Crypt32")
+        end
+
     target("video_callback_lifetime_test")
         set_kind("binary")
         set_default(false)
@@ -968,7 +981,10 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/service/rdp_session_handoff.cpp")
             add_includedirs("apps/desktop/src/platform/windows/service",
                 "apps/desktop/src/platform/windows/screen_capturer")
-            add_links("Advapi32", "Wtsapi32", "Ole32", "Userenv")
+            -- Crypt32: the self-hosted server trust helper reads and updates the
+            -- machine certificate store so the SYSTEM host can verify the
+            -- appliance's self-signed certificate.
+            add_links("Advapi32", "Wtsapi32", "Ole32", "Userenv", "Crypt32")
             add_deps("wgc_plugin", "crossdesk_service", "crossdesk_session_helper")
             -- crossdesk_ui.lib ships objects compiled with /GL; MSVC aborts the link
             -- when it has to restart it without /LTCG on the command line.

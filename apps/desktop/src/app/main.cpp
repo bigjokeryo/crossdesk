@@ -22,6 +22,7 @@
 #include "platform/windows/gui/slint_backend.h"
 #include "platform/windows/runtime_daemon.h"
 #include "platform/windows/service/autostart_control.h"
+#include "runtime/server_trust.h"
 #include "service_host.h"
 #include "service_lifetime.h"
 #include "shutdown_order.h"
@@ -239,6 +240,51 @@ int HandleServiceCliCommand(const std::string& command) {
 
   PrintServiceCliUsage();
   return 1;
+}
+
+// Installs the self-hosted server root into the machine trust store so the
+// SYSTEM host process can verify the signaling certificate. Runs elevated from
+// the GUI (UAC) or by hand from an administrator shell.
+int RunTrustServerCli(const std::string& endpoint) {
+  const auto colon = endpoint.rfind(':');
+  if (colon == std::string::npos || colon == 0) {
+    std::cerr << "usage: --trust-server <host:port>\n";
+    return 1;
+  }
+  const std::string host = endpoint.substr(0, colon);
+  int port = 0;
+  try {
+    port = std::stoi(endpoint.substr(colon + 1));
+  } catch (...) {
+    port = 0;
+  }
+  const auto result = crossdesk::FetchServerTrust(host, port);
+  if (!result.ok) {
+    std::cerr << "cannot read the server certificate: " << result.error
+              << '\n';
+    return 1;
+  }
+  std::cout << "endpoint: " << result.info.endpoint << '\n'
+            << "subject: " << result.info.subject << '\n'
+            << "issuer: " << result.info.issuer << '\n'
+            << "fingerprint_sha256: " << result.info.fingerprint_sha256
+            << '\n';
+  const bool machine = crossdesk::IsRootTrustedByMachine(result.info.root_der);
+  const bool user = crossdesk::IsRootTrustedByUser(result.info.root_der);
+  std::cout << "trusted_by_machine: " << (machine ? "yes" : "no") << '\n'
+            << "trusted_by_user: " << (user ? "yes" : "no") << '\n';
+  if (machine) return 0;
+  std::string error;
+  if (!crossdesk::IsProcessElevated()) {
+    std::cerr << "administrator rights are required to install the server root\n";
+    return 2;
+  }
+  if (!crossdesk::InstallRootForMachine(result.info.root_der, &error)) {
+    std::cerr << "cannot install the server root: " << error << '\n';
+    return 1;
+  }
+  std::cout << "installed: yes\n";
+  return 0;
 }
 
 }  // namespace
@@ -464,6 +510,11 @@ int main(int argc, char* argv[]) {
   if (argc == 2 &&
       std::strcmp(argv[1], crossdesk::kSlintRendererProbeArgument) == 0) {
     return crossdesk::RunSlintRendererProbe();
+  }
+  if (argc == 3 && std::strcmp(argv[1], "--trust-server") == 0) {
+    crossdesk::PathManager paths("CrossDesk");
+    crossdesk::InitLogger(paths.GetLogPath().string(), "crossdesk-trust-cli");
+    return RunTrustServerCli(argv[2]);
   }
   if (argc > 1 && IsServiceCliCommand(argv[1])) {
     EnsureConsoleForCli();
