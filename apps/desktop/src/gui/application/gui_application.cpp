@@ -1328,7 +1328,10 @@ int GuiApplication::Run(bool login_launch) {
   }
 #endif
 #ifdef _WIN32
-  if (SupportsServiceAutostart() && SharedHostIdentity::Configured()) {
+  // Only an opted-in unattended host owns the machine identity. A stale
+  // snapshot must not force standalone launches through the shared profile.
+  if (SupportsServiceAutostart() && SharedHostIdentity::Configured() &&
+      IsUnattendedEnabled()) {
     // User-session features attach after unlock; the persistent host keeps
     // its transport, capture and input across this transition.
     if (IsUnattendedEnabled() && !IsCurrentSessionUserDesktopActive()) {

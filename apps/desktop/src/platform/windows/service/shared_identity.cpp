@@ -115,10 +115,21 @@ std::string Unhex(const std::string& text) {
   return bytes;
 }
 credential_cache::CacheV3 ValidateCache(const std::string& bytes) {
-  Require(bytes.size() == sizeof(credential_cache::CacheV3), "Missing valid v3 identity cache");
   credential_cache::CacheV3 cache{};
-  std::memcpy(&cache, bytes.data(), sizeof(cache));
-  Require(credential_cache::Valid(cache), "Invalid identity cache checksum");
+  if (bytes.size() == sizeof(credential_cache::CacheV3Legacy)) {
+    // Snapshots published before the identity buffers were widened to 64
+    // bytes keep the version 3 layout; migrate them on read.
+    credential_cache::CacheV3Legacy legacy{};
+    std::memcpy(&legacy, bytes.data(), sizeof(legacy));
+    Require(credential_cache::ValidLegacy(legacy), "Invalid identity cache checksum");
+    cache = credential_cache::Upgrade(legacy);
+  } else {
+    Require(bytes.size() == sizeof(credential_cache::CacheV3),
+            ("Unexpected identity cache size " + std::to_string(bytes.size()) +
+             " (expected " + std::to_string(sizeof(credential_cache::CacheV3)) + ")").c_str());
+    std::memcpy(&cache, bytes.data(), sizeof(cache));
+    Require(credential_cache::Valid(cache), "Invalid identity cache checksum");
+  }
   const auto valid = [](const char* identity, size_t capacity) {
     if (!identity[0]) return true;
     if (capacity < 11 || identity[9] != '@') return false;
@@ -155,14 +166,23 @@ void PreserveLocalCipher(const std::filesystem::path& directory,
     if (!std::filesystem::exists(path)) continue;
     existing = true;
     const auto bytes = Read(path);
-    if (std::strcmp(name, "secure_cache_v3.enc") == 0 &&
-        bytes.size() == sizeof(credential_cache::CacheV3)) {
-      credential_cache::CacheV3 local{};
-      std::memcpy(&local, bytes.data(), sizeof(local));
-      if (!credential_cache::Valid(local)) continue;
-      std::memcpy(destination.base.key, local.base.key, sizeof(local.base.key));
-      std::memcpy(destination.base.iv, local.base.iv, sizeof(local.base.iv));
-      return;
+    if (std::strcmp(name, "secure_cache_v3.enc") == 0) {
+      if (bytes.size() == sizeof(credential_cache::CacheV3)) {
+        credential_cache::CacheV3 local{};
+        std::memcpy(&local, bytes.data(), sizeof(local));
+        if (!credential_cache::Valid(local)) continue;
+        std::memcpy(destination.base.key, local.base.key, sizeof(local.base.key));
+        std::memcpy(destination.base.iv, local.base.iv, sizeof(local.base.iv));
+        return;
+      }
+      if (bytes.size() == sizeof(credential_cache::CacheV3Legacy)) {
+        credential_cache::CacheV3Legacy local{};
+        std::memcpy(&local, bytes.data(), sizeof(local));
+        if (!credential_cache::ValidLegacy(local)) continue;
+        std::memcpy(destination.base.key, local.key, sizeof(local.key));
+        std::memcpy(destination.base.iv, local.iv, sizeof(local.iv));
+        return;
+      }
     }
     if (std::strcmp(name, "secure_cache_v2.enc") == 0 &&
         bytes.size() == sizeof(credential_cache::CacheV2)) {
@@ -326,9 +346,7 @@ void SharedHostIdentity::Import() {
   Require(identity.is_object() && identity.value("version", 0) == 1,
           "Invalid existing device identity store");
   identity["trust_private_key"] = data.at("trust_private_key");
-  const auto bytes = Unhex(data.at("cache_v3").get<std::string>());
-  credential_cache::CacheV3 cache{};
-  std::memcpy(&cache, bytes.data(), sizeof(cache));
+  auto cache = ValidateCache(Unhex(data.at("cache_v3").get<std::string>()));
   // These keys encrypt local thumbnails/recent credentials, not the device
   // identity. Sharing them would make another user's saved history unreadable.
   PreserveLocalCipher(cache_, cache, gui_);
