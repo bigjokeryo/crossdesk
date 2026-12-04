@@ -618,6 +618,9 @@ inline constexpr TranslationRow kTranslationRows[] = {
   {"后台主机在线", {"后台主机在线", "Background host online", "Фоновый хост в сети", "背景主機在線", "バックグラウンドホストはオンラインです", "백그라운드 호스트 온라인", "Hintergrundhost online", "Hôte en arrière-plan en ligne", "Host en segundo plano en línea", "Host em segundo plano online", "Arka plan ana makinesi çevrimiçi", "המארח ברקע מחובר"}},
   {"后台主机离线", {"后台主机离线", "Background host offline", "Фоновый хост не в сети", "背景主機離線", "バックグラウンドホストはオフラインです", "백그라운드 호스트 오프라인", "Hintergrundhost offline", "Hôte en arrière-plan hors ligne", "Host en segundo plano sin conexión", "Host em segundo plano offline", "Arka plan ana makinesi çevrimdışı", "המארח ברקע אינו מחובר"}},
   {"正在获取后台主机状态", {"正在获取后台主机状态", "Checking background host status", "Проверка состояния фонового хоста", "正在取得背景主機狀態", "バックグラウンドホストの状態を確認中", "백그라운드 호스트 상태 확인 중", "Status des Hintergrundhosts wird abgefragt", "Vérification de l’état de l’hôte en arrière-plan", "Consultando el estado del host en segundo plano", "Verificando o estado do host em segundo plano", "Arka plan ana makinesinin durumu denetleniyor", "בודק את מצב המארח ברקע"}},
+  {"后台服务未运行", {"后台服务未运行", "Background service not running", "Фоновая служба не запущена", "背景服務未執行", "バックグラウンドサービスが実行されていません", "백그라운드 서비스가 실행되고 있지 않습니다", "Hintergrunddienst wird nicht ausgeführt", "Le service en arrière-plan n’est pas en cours d’exécution", "El servicio en segundo plano no se está ejecutando", "O serviço em segundo plano não está em execução", "Arka plan hizmeti çalışmıyor", "השירות ברקע אינו פועל"}},
+  {"账号或密码错误", {"账号或密码错误", "Incorrect account or password", "Неверная учётная запись или пароль", "帳號或密碼錯誤", "アカウントまたはパスワードが正しくありません", "계정 또는 비밀번호가 올바르지 않습니다", "Konto oder Passwort falsch", "Compte ou mot de passe incorrect", "Cuenta o contraseña incorrectos", "Conta ou senha incorreta", "Hesap veya şifre hatalı", "חשבון או סיסמה שגויים"}},
+  {"服务器要求账号校验", {"服务器要求账号校验", "Server requires account verification", "Сервер требует проверку учётной записи", "伺服器要求帳號驗證", "サーバーがアカウント認証を要求しています", "서버가 계정 인증을 요구합니다", "Der Server verlangt eine Kontoprüfung", "Le serveur exige une vérification du compte", "El servidor requiere verificación de cuenta", "O servidor exige verificação de conta", "Sunucu hesap doğrulaması istiyor", "השרת דורש אימות חשבון"}},
   {"后台主机位于其他 Windows 会话", {"后台主机位于其他 Windows 会话", "The background host is in another Windows session", "Фоновый хост работает в другом сеансе Windows", "背景主機位於其他 Windows 工作階段", "バックグラウンドホストは別の Windows セッションで実行されています", "백그라운드 호스트가 다른 Windows 세션에서 실행 중입니다", "Der Hintergrundhost läuft in einer anderen Windows-Sitzung", "L’hôte en arrière-plan s’exécute dans une autre session Windows", "El host en segundo plano está en otra sesión de Windows", "O host em segundo plano está em outra sessão do Windows", "Arka plan ana makinesi başka bir Windows oturumunda çalışıyor", "המארח ברקע פועל בהפעלת Windows אחרת"}},
   {"通过 IP 添加", {"通过 IP 添加", "Add by IP", "Добавить по IP", "透過 IP 新增", "IP で追加", "IP로 추가", "Über IP hinzufügen", "Ajouter par IP", "Añadir por IP", "Adicionar por IP", "IP ile ekle", "הוספה לפי IP"}},
   {"显示帧率", {"显示帧率", "Display FPS", "FPS показа", "顯示幀率", "表示 FPS", "표시 FPS", "Anzeige-FPS", "FPS affichés", "FPS mostrados", "FPS exibidos", "Görüntü FPS", "קצב תצוגה"}},
@@ -1004,6 +1007,9 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"host_online", "后台主机在线"},
   {"host_offline", "后台主机离线"},
   {"host_checking", "正在获取后台主机状态"},
+  {"host_idle", "后台服务未运行"},
+  {"signal_account_invalid", "账号或密码错误"},
+  {"signal_account_required", "服务器要求账号校验"},
   {"host_other_session", "后台主机位于其他 Windows 会话"},
   {"keyboard_settings", "键盘"},
   {"swap_macos_ctrl_cmd", "控制 macOS 时互换 Ctrl 与 Command"},
@@ -1633,6 +1639,9 @@ inline constexpr const char* kSlintLiterals[] = {
   X(host_online) \
   X(host_offline) \
   X(host_checking) \
+  X(host_idle) \
+  X(signal_account_invalid) \
+  X(signal_account_required) \
   X(host_other_session) \
   X(keyboard_settings) \
   X(swap_macos_ctrl_cmd) \

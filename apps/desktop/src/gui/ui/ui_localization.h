@@ -208,6 +208,7 @@ inline int ApplyMainWindowStrings(
   strings.set_host_online(Text(localization::host_online[language]));
   strings.set_host_offline(Text(localization::host_offline[language]));
   strings.set_host_checking(Text(localization::host_checking[language]));
+  strings.set_host_idle(Text(localization::host_idle[language]));
   strings.set_signal_disconnected(
       Text(localization::signal_disconnected[language]));
   strings.set_tls_error(Text(localization::signal_tls_cert_error[language]));

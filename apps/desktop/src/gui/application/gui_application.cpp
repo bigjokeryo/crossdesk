@@ -3964,12 +3964,26 @@ void GuiApplication::SyncMainWindow() {
   // Account verification is part of being online: an unverified connection
   // keeps the websocket open but the server drops its signals, so reporting
   // it as online misleads the user.
-  const bool account_rejected =
-      peer_events_ && !peer_events_->Login().AccountError().empty();
+  const std::string account_error_code =
+      peer_events_ ? peer_events_->Login().AccountError() : std::string{};
+  const bool account_rejected = !account_error_code.empty();
   const bool signal_online = IdConnectionsAllowed() && signal_connected_.load();
   const bool signal_usable = signal_online && !account_rejected;
+  // The server only sends the rejection verdict with the login reply; keep it
+  // on the status bar until the next successful login even if the websocket
+  // drops meanwhile, so a wrong password never reads as a plain disconnect.
+  const slint::SharedString account_error_text =
+      !account_rejected ? slint::SharedString{}
+      : account_error_code == "INVALID"
+          ? UiText(localization::Literal("账号或密码错误",
+                                         localization_language_index_))
+          : UiText(localization::Literal("服务器要求账号校验",
+                                         localization_language_index_));
 #ifdef _WIN32
-  auto host_presence = ui::HostPresence::Unused;
+  // Windows installs always run the background service, so the host chip is
+  // meaningful on every machine: show "not running" when this frontend does
+  // not manage it instead of hiding the chip and breaking consistency.
+  auto host_presence = ui::HostPresence::Idle;
   if (managed_host_frontend_) {
     const auto online = local_host_ && local_host_->Connected() && local_host_status_.values.contains("online")
         ? std::optional<bool>(signal_usable) : service_host_online_;
@@ -3999,7 +4013,8 @@ void GuiApplication::SyncMainWindow() {
     main->set_signal_reconnecting(signal_reconnecting);
     main->set_signal_tls_error(signal_status_ ==
                                     MiniRtcSignalStatus::MiniRtcSignalTlsCertError);
-    main->set_signal_account_error(signal_online && account_rejected);
+    main->set_signal_account_error(account_rejected);
+    main->set_signal_account_error_text(account_error_text);
     main->set_update_available(update_available_);
     switch (update_checker_->status()) {
       case UpdateChecker::Status::Idle:

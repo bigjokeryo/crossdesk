@@ -46,7 +46,7 @@ export struct ReleaseNoteBlock {
 }
 
 export enum UpdateCheckStatus { idle, checking, up-to-date, available, failed }
-export enum HostPresence { unused, checking, offline, online }
+export enum HostPresence { unused, idle, checking, offline, online }
 export enum AutostartStatus { checking, enabled, disabled, unsupported, failed }
 enum CopyFeedback { idle, success, failed }
 enum CopyTarget { address, password }
@@ -197,6 +197,7 @@ export global UiStrings {
     in-out property <string> host-online;
     in-out property <string> host-offline;
     in-out property <string> host-checking;
+    in-out property <string> host-idle;
     in-out property <string> signal-disconnected: "Signal server disconnected";
     in-out property <string> tls-error: "Server certificate invalid or expired. Retrying automatically.";
     in-out property <string> signal-account-error: "The server requires account verification: fill in the account and password in Self-hosted settings";
@@ -809,6 +810,7 @@ export component MainWindow inherits Window {
     in property <bool> signal-reconnecting: false;
     in property <bool> signal-tls-error: false;
     in property <bool> signal-account-error: false;
+    in property <string> signal-account-error-text: "";
     in property <[RecentConnection]> recent-connections;
     in-out property <bool> recent-incoming: false;
     callback recent-direction-selected();
@@ -2390,7 +2392,8 @@ export component MainWindow inherits Window {
             private property <bool> signal-ok: root.signal-connected && !root.signal-tls-error && !root.signal-account-error;
             private property <color> host-dot: root.host-presence == HostPresence.online
                 ? WorkbenchStyle.success
-                : root.host-presence == HostPresence.checking ? #d6932b : #d65252;
+                : root.host-presence == HostPresence.checking ? #d6932b
+                : root.host-presence == HostPresence.idle ? #8a919c : #d65252;
             private property <color> sig-dot: (root.signal-tls-error || root.signal-account-error)
                 ? #d65252
                 : !root.signal-connected ? (root.signal-reconnecting ? #d6932b : #d65252)
@@ -2421,6 +2424,7 @@ export component MainWindow inherits Window {
                     overflow: elide;
                     text: root.host-presence == HostPresence.checking ? UiStrings.host-checking
                         : root.host-presence == HostPresence.online ? UiStrings.host-online
+                        : root.host-presence == HostPresence.idle ? UiStrings.host-idle
                         : UiStrings.host-offline;
                     color: WorkbenchStyle.muted;
                     font-size: 11px;
@@ -2436,7 +2440,8 @@ export component MainWindow inherits Window {
                 if status-bar.sig-shown: Text {
                     min-width: 0px;
                     overflow: elide;
-                    text: root.signal-tls-error ? UiStrings.tls-error
+                    text: root.signal-account-error-text != "" ? root.signal-account-error-text
+                        : root.signal-tls-error ? UiStrings.tls-error
                         : root.signal-account-error ? UiStrings.signal-account-error
                         : root.identity-rejected ? UiStrings.identity-rejected
                         : root.signal-connected ? UiStrings.signal-connected
