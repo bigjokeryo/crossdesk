@@ -257,6 +257,7 @@ void* ExchangeControllerInterface(const void* cfg /* rcx, 0x90 B */);  // ord3, 
 
 - 纯参数 A/B：`iMinQp=18`（`openh264_encoder.cpp:115`，文本场景 18 偏低，试 22-26 省码率换稳定清晰度）、屏幕内容主动关 AQ（`bEnableAdaptiveQuant=false`，`:98-99`，对齐上游 `SCREEN_CONTENT_REAL_TIME` 行为，需验证对文字锐度是否净损失）、`LOW/MEDIUM_COMPLEXITY` 切换（`:101-105`）、NVENC `enableAQ=single_pass?0:1` + `aqStrength=8`（`nvidia_video_encoder.cpp:182-185`）。
 - 依赖 S0 的参数化入口与分段口径，否则只能改码重编盲试。
+- **落地状态（S4 第一刀，2026-12-04）**：① 编码线程数按分辨率收敛——iMultipleThreadIdc 从 min(核数/2, 8) 改为 min(clamp(像素数/1.5M, 2, 4), 核数/2)（openh264_encoder.cpp:120-130），1080p 用 2 条、4K 用 4 条，不再按 32 核机给 8 线程（原实现把切片开销 × 帧率摊到每一帧）；② QP 范围旋钮化——新增第 10/11 旋钮 ncoder_min_qp/ncoder_max_qp（0 -> 内置 18/34，应用处 clamp 到 [10,51] 且 min<=max），链路 TransportTuning -> MediaCodecConfig.min_qp/max_qp -> OpenH264，INI 走 [transport] 段、环境变量 CROSSDESK_TRANSPORT_ENCODER_MIN_QP/_MAX_QP，生效时打 OpenH264 QP range: min=… max=…。AQ/复杂度/帧跳过维持已有条件逻辑（S4 其余两条已在此前实现）。**未验证**：QP 与线程数对文本锐度和单帧编码时延的实际影响需要真实会话对比（Send egress frame age + 主观清晰度）。
 
 #### S7 资源占用与挂机负载（独立轨 P4，1-1.5 周，S0 后可插空）
 

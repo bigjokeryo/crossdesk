@@ -1079,6 +1079,10 @@ void ConfigCenter::ApplyTransportTuning(MiniRtcParams* params) const {
       ReadTransportOverride("CROSSDESK_TRANSPORT_ADAPTIVE_RECOVERY_RETRIES");
   params->recovery_epoch_extension =
       ReadTransportOverride("CROSSDESK_TRANSPORT_RECOVERY_EPOCH_EXTENSION");
+  params->encoder_min_qp =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_ENCODER_MIN_QP");
+  params->encoder_max_qp =
+      ReadTransportOverride("CROSSDESK_TRANSPORT_ENCODER_MAX_QP");
 }
 
 bool ConfigCenter::IsForceRelay() const {
