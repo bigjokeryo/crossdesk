@@ -98,6 +98,10 @@ class GuiRuntime : protected gui_detail::GuiState {
   int CreateConnectionPeer();
   // Re-arm the signaling login exchange with the saved account credentials.
   void SetLoginServerAccount();
+  // Applies the configured server account to one login exchange handler. Each
+  // peer owns its own handler, so a handler created after the last settings save
+  // would otherwise log in without the account and be rejected by the gate.
+  void ApplyServerAccount(PeerEventHandler& events) const;
   // Called only on the owning GUI/host thread. A managed frontend may keep
   // its local IPC proxy but must not start independent ID viewer peers.
   bool IdConnectionsAllowed() const;

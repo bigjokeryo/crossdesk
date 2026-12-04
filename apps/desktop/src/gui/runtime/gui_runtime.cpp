@@ -252,18 +252,9 @@ bool GuiRuntime::PublishSharedIdentity(bool include_config) {
   return true;
 }
 
-void GuiRuntime::SetLoginServerAccount() {
-  // Re-arm the running login exchange with the current account settings so a
-  // save (or a reconnect) does not keep sending the previous, possibly empty
-  // account and getting rejected by the server account gate.
-  std::shared_ptr<PeerEventHandler> events;
-  {
-    std::unique_lock lock(remote_sessions_mutex_);
-    events = peer_events_;
-  }
-  if (!events) return;
+void GuiRuntime::ApplyServerAccount(PeerEventHandler& events) const {
   const bool self_hosted_login = config_center_->IsSelfHosted();
-  events->Login().SetServerAccount(
+  events.Login().SetServerAccount(
       self_hosted_login ? config_center_->GetServerAccountUsername()
                         : std::string{},
       self_hosted_login ? config_center_->GetServerAccountPassword()
@@ -276,6 +267,19 @@ void GuiRuntime::SetLoginServerAccount() {
            self_hosted_login && !config_center_->GetServerAccountPassword().empty()
                ? "<set>"
                : "<empty>");
+}
+
+void GuiRuntime::SetLoginServerAccount() {
+  // Re-arm the running login exchange with the current account settings so a
+  // save (or a reconnect) does not keep sending the previous, possibly empty
+  // account and getting rejected by the server account gate.
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    events = peer_events_;
+  }
+  if (!events) return;
+  ApplyServerAccount(*events);
 }
 int GuiRuntime::CreateConnectionPeer() {
   // The managed frontend peer is a local IPC proxy and never calls MiniRtcInit.

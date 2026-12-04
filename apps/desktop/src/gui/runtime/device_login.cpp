@@ -41,6 +41,10 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
         request_.erase("account_password");
       }
     }
+    LOG_INFO("Login request prepared: identity=ok account={} password={} bytes={}",
+             server_account_.empty() ? "empty" : "set",
+             server_account_password_.empty() ? "empty" : "set",
+             static_cast<int>(request_.dump().size()));
     phase_ = Phase::AwaitingChallenge;
     return output(request_);
   }
