@@ -269,6 +269,14 @@ int GuiRuntime::CreateConnectionPeer() {
                         : std::string{},
       self_hosted_login ? config_center_->GetServerAccountPassword()
                         : std::string{});
+  LOG_INFO("Signal identity: self_hosted={} account={} password={}",
+           self_hosted_login,
+           self_hosted_login && !config_center_->GetServerAccountUsername().empty()
+               ? "<set>"
+               : "<empty>",
+           self_hosted_login && !config_center_->GetServerAccountPassword().empty()
+               ? "<set>"
+               : "<empty>");
   params_.use_cfg_file = false;
 
   std::string signal_server_ip;

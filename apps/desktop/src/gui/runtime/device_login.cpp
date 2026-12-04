@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "rd_log.h"
 #include "runtime/trusted_devices.h"
 
 namespace crossdesk {
@@ -94,6 +95,8 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
         std::lock_guard<std::mutex> lock(account_mutex_);
         account_error_ = message["account_error"].get<std::string>();
         account_devices_.clear();
+        LOG_WARN("Signal account gate rejected this device: {} (set the account and password in the self-hosted settings and restart)",
+                 account_error_);
       }
     }
     if (message.at("status") == "fail" &&
