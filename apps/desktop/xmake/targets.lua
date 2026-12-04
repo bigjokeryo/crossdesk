@@ -217,6 +217,24 @@ function setup_targets()
         set_default(false)
         add_files("apps/desktop/tests/connection_status_protocol_test.cpp")
 
+    -- Guards the slide puzzle handshake of the device login without dragging in
+    -- the whole GUI: only the login state machine and its identity document are
+    -- linked, the transport enum comes from the public MiniRTC header.
+    target("device_login_captcha_test")
+        set_kind("binary")
+        set_default(false)
+        set_languages("c++20")
+        add_packages("nlohmann_json", "openssl3")
+        add_deps("rd_log", "private_file")
+        add_includedirs("apps/desktop/src/gui")
+        add_includedirs("apps/desktop/src")
+        add_includedirs("deps/submodules/minirtc/src/api")
+        add_files("apps/desktop/tests/device_login_captcha_test.cpp")
+        add_files("apps/desktop/src/gui/runtime/device_login.cpp")
+        add_files("apps/desktop/src/gui/runtime/device_login_ticket_store.cpp")
+        add_files("apps/desktop/src/gui/runtime/device_identity_store.cpp")
+        add_files("apps/desktop/src/gui/runtime/trusted_devices.cpp")
+
     target("video_callback_lifetime_test")
         set_kind("binary")
         set_default(false)

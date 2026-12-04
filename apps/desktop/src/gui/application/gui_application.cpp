@@ -4370,11 +4370,10 @@ void GuiApplication::SubmitCaptcha(float tile_x) {
 }
 
 void GuiApplication::CancelCaptcha() {
-  // Drop the gated login and the signal peer, and hide the puzzle until the
-  // user explicitly asks to connect again.
+  // Hide the puzzle without tearing the gated connection down: the login stayed
+  // pending on the still open websocket, and the next connect or reconnect
+  // shows the puzzle again instead of racing a fresh login against it.
   captcha_suppressed_ = true;
-  CancelDeviceCaptcha();
-  CloseConnectionPeer();
   if (!ui_) return;
   ui_->captcha_epoch++;
   ui_->captcha_challenge = {};
@@ -6444,6 +6443,13 @@ void GuiApplication::ConnectFromUi(const std::string& input) {
   }
   if (!IdConnectionsAllowed()) {
     ui_->main->set_connection_input_error(UiText(localization::ip_only_id_disabled[localization_language_index_]));
+    return;
+  }
+  // The device login is still gated: any join sent now would race the puzzle
+  // retry on the same unauthenticated connection. Show the puzzle again.
+  if (const auto captcha = CaptchaStatus(); captcha.required) {
+    captcha_suppressed_ = false;
+    LOG_INFO("Connect deferred until the device login puzzle is solved");
     return;
   }
   const std::string remote_id = CompactPeerId(input);

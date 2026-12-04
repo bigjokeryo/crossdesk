@@ -79,7 +79,7 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     phase_ = Phase::AwaitingChallenge;
     return output(request_);
   }
-  if (!Pending()) return 0;
+  if (phase_ == Phase::Idle) return 0;
   const auto type = message.value("type", "");
   if (type == "login_challenge") {
     if (!identity || phase_ != Phase::AwaitingChallenge || message.at("device_key_version") != 1 ||
