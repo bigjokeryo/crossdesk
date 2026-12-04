@@ -16,3 +16,6 @@ xcuserdata/
 
 # CLI npm dependencies
 node_modules/
+
+# S5 experiment artefacts (logs, knobs snapshots, viewport captures)
+s5/

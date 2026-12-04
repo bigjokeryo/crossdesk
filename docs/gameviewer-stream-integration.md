@@ -2,7 +2,7 @@
 
 本文基于对 `GameViewer/bin/streamer.dll`（19.5 MiB，PDB：`nrd-streamer`，win-x64 Release）的静态逆向（字符串/RTTI/PE 导入导出表/Ghidra 反编译）、`uuyc_4.50.0.apk` 的静态拆包，以及与 CrossDesk 现有 MiniRTC 源码（`deps/submodules/minirtc`）的逐项对照，给出把 GameViewer 的"低延迟 + 高清晰度"视频传输能力与端侧体验落入 CrossDesk 的实施路线。
 
-> **本版（v31，2026-12 第三十轮"E1 第 ④ 项收口"后）变更摘要**
+> **本版（v32，2026-12 第三十一轮"S5 实验手册"后）变更摘要**
 > 1. **撤回"完整帧超车"**：接收端有成型的"放弃即等 IDR"契约（`awaiting_keyframe_`），超车会把参考链断裂的 P 帧喂给解码器。S1 重定义为**同步点契约**。
 > 2. **新增 S1（同步点契约）**：`is_keyframe` 只认 NAL type 5，而 intra-refresh / LTR 恢复帧都是 P 帧 —— 不先修契约就上 S3 会"丢一次包冻 50 秒"。
 > 3. **S2 换旋钮**：决定尾延迟的是 `hard_deadline`（下限 350 ms）而非 `soft_deadline`；hard 与 NACK 重试表必须成对下调。
@@ -33,6 +33,7 @@
 > 28. **第二十七轮（v27 → v28，代次铺满全帧）**：代次从"只打关键帧"改为"每帧都打、关键帧才自增"，接收侧在放行时比较并打 `Recovery epoch N released`；放行判定仍只认 IDR，先拿证据。
 > 29. **第二十八轮（v28 → v29，代次切换计时）**：`Recovery epoch N released` 追加 `waited_ms`，脚本报 `avg_wait_ms`；"换 IDR 要等多久"从感觉变成数字。
 > 30. **第二十九轮（v29 → v30，等关键帧的 P95）**：接收侧保留最近 64 次等待时长，日志追加 p50/p95；S1 验收里"P95 ≤ 2 s"从此可直接读出。
+> 31. **第三十一轮（v31 → v32，S5 实验手册）**：新增 `scripts/s5_runbook.md` 与 `s5_capture.ps1`/`s5_quality.ps1`，把"本机当被控端、日志在 AppData、每轮必须重启"写死；顺带修正 `latency_report.ps1` 示例路径。
 > 31. **第三十轮（v30 → v31，E1 第 ④ 项收口）**：`PrefersCpu()` 保留并计数，`DXGI capture path` 行尾 `driver_cpu=` 说明这条回退是否还在触发。
 
 ## 1. 结论摘要
@@ -754,3 +755,14 @@ S0 之后打点已经散在十一处，但要回答"这一轮到底慢在哪"得
 | 实现 | `driver_cpu_requests_` 在 `need_cpu` 为真处累加，随 5 秒一行的 `DXGI capture path` 打印 `driver_cpu=`，归零时清零 |
 | 判读 | 非零 = 回退仍在真实触发，必须留；长期为零 = 可安全删除 |
 | 验证 | `crossdesk` ok 57.1s；合成日志 → `driver_cpu=3 (encoder asked for CPU frames)` |
+
+### 第三十一轮（v31 → v32，S5 实验手册与两个脚本）
+
+| 事项 | 结论 |
+| --- | --- |
+| 动机 | S5（profile 参数包 + 码率/画质）需要外部实验，先把"怎么跑、谁当发送端、读哪份日志"固化成手册，否则每轮数字不可比 |
+| 方向 | 本机当被控端（发送侧参数与打点都在这里），另一台机当控制端；LAN 直连由 `ConfigCenter::IsIpDirectEnabled()` 门控 |
+| 新增 | `scripts/s5_runbook.md`（内容/网络/矩阵/坑）、`scripts/s5_capture.ps1`（按 profile 拉进程、按文件偏移切片日志、调 `latency_report`）、`scripts/s5_quality.ps1`（分段 PSNR/SSIM，缺 ffmpeg 时明确报错） |
+| 实跑发现 | 应用日志在 `%LOCALAPPDATA%\CrossDesk\logs\crossdesk.log`，仓库 `logs\` 是别的进程的副本；旋钮只在启动时读一次，已有实例在跑时新进程不写自己的日志，故脚本检测到实例直接拒绝 |
+| 验证 | 两个脚本 AST 解析 OK；`-DryRun` 正确展开三套 profile 与 `-Env` 覆盖；单实例守卫按预期拒绝（pid 10600） |
+| 未覆盖 | 没有真实两端联调过，PSNR 只在合成日志上验过正则；`-Segments` 的分段边界按固定时长切，不对齐内容切换点 |

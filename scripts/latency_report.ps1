@@ -17,10 +17,10 @@
     First frame ...              encoder warm-up (sender) and wire-to-frame (receiver)
 
 .EXAMPLE
-  .\latency_report.ps1 -Path logs\crossdesk.log
+  .\latency_report.ps1 -Path "$env:LOCALAPPDATA\CrossDesk\logs\crossdesk.log"
 
 .EXAMPLE
-  .\latency_report.ps1 -Path logs\crossdesk.log -Channel video-1
+  .\latency_report.ps1 -Path "$env:LOCALAPPDATA\CrossDesk\logs\crossdesk.log" -Channel video-1
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Path,
