@@ -2771,17 +2771,14 @@ void GuiApplication::BindStreamCallbacks(StreamView& view) {
     RemoteAction action{};
     action.type = ControlType::video_settings;
     if (frame_rate_index < 0 || frame_rate_index >= int(kVideoFrameRates.size())) return;
-    // Quality index 3 is the "custom" preset: it rides on the high preset and
-    // clamps the encoder target with the selected bitrate.
-    const bool custom_bitrate = quality == 3;
-    action.vs = {custom_bitrate ? 2 : quality, kVideoFrameRates[frame_rate_index],
-                 preference};
-    if (custom_bitrate) {
-      if (bitrate_index < 0 ||
-          bitrate_index >= int(std::size(kVideoBitrateOptionsMbps)))
-        return;
-      action.vs.bitrate_kbps = kVideoBitrateOptionsMbps[bitrate_index] * 1000;
-    }
+    // Bitrate index now carries the selected Mbps (1..500). It clamps the
+    // encoder target regardless of the quality preset that is in use.
+    if (bitrate_index < kMinVideoBitrateKbps / 1000 ||
+        bitrate_index > kMaxVideoBitrateKbps / 1000)
+      bitrate_index = std::clamp(bitrate_index, kMinVideoBitrateKbps / 1000,
+                                 kMaxVideoBitrateKbps / 1000);
+    action.vs = {quality, kVideoFrameRates[frame_rate_index], preference};
+    action.vs.bitrate_kbps = bitrate_index * 1000;
     if (!ValidVideoSettings(action.vs) ||
         (action.vs.frame_rate > 60 && !props->high_frame_rate_supported_))
       return;
@@ -4696,19 +4693,18 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
         props->video_settings_failed_
             ? localization::video_settings_failed[localization_language_index_] : ""));
     view.confirmed_frame_rate = props->confirmed_frame_rate_.Get();
-    int video_quality_index = props->video_settings_.quality;
-    int video_bitrate_index = -1;
-    if (props->video_settings_.bitrate_kbps > 0) {
-      // A custom bitrate renders as the "custom" quality preset.
-      video_quality_index = 3;
-      const int mbps = props->video_settings_.bitrate_kbps / 1000;
-      const auto begin = std::begin(kVideoBitrateOptionsMbps);
-      const auto end = std::end(kVideoBitrateOptionsMbps);
-      const auto found = std::find(begin, end, mbps);
-      if (found != end) video_bitrate_index = int(found - begin);
-    }
+    const int video_quality_index = props->video_settings_.quality;
+    // The bitrate slider mirrors the encoder cap: 0 means "follow the quality
+    // preset's own policy" and maps to the preset defaults (2/10/20 Mbps).
+    int video_bitrate_mbps = 0;
+    if (props->video_settings_.bitrate_kbps > 0)
+      video_bitrate_mbps = props->video_settings_.bitrate_kbps / 1000;
+    const int preset_mbps[] = {2, 10, 20};
+    if (video_bitrate_mbps <= 0)
+      video_bitrate_mbps =
+          preset_mbps[std::clamp(video_quality_index, 0, 2)];
     stream->set_video_quality_index(video_quality_index);
-    stream->set_video_bitrate_index(video_bitrate_index);
+    stream->set_video_bitrate_mbps(std::clamp(video_bitrate_mbps, 1, 500));
     stream->set_high_frame_rate_supported(props->high_frame_rate_supported_);
     stream->set_frame_rate_index(int(std::find(kVideoFrameRates.begin(), kVideoFrameRates.end(),
         props->video_settings_.frame_rate) - kVideoFrameRates.begin()));

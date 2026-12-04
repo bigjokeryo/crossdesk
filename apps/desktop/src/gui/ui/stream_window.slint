@@ -5,6 +5,7 @@ import { SettingsSelect } from "settings_controls.slint";
 import { RemoteCursor, AdjustedPointer } from "remote_cursor.slint";
 import { EndpointPopup } from "detail_popup.slint";
 import { FontAwesomeIcons, IconButton, PrimaryButton, SecondaryButton, DialogSurface, ImGuiFontStyle, ControlStyle, ButtonStyle, ScrollingText, HoverTooltip, ToggleSwitch } from "common.slint";
+import { RoundedLineEdit } from "rounded_line_edit.slint";
 
 export struct FileTransferEntry {
     name: string,
@@ -41,7 +42,6 @@ export global StreamStrings {
     in-out property <string> quality-low: "Low";
     in-out property <string> quality-medium: "Medium";
     in-out property <string> quality-high: "High";
-    in-out property <string> quality-custom: "Custom";
     in-out property <string> video-bitrate: "Bitrate";
     in-out property <string> display-scale: "Display scale";
     in-out property <string> priority-frame-rate: "Frame rate";
@@ -342,6 +342,117 @@ component SensitivityRow inherits StreamSettingRow {
     }
 }
 
+component BitrateRow inherits StreamSettingRow {
+    in-out property <int> mbps: 20;
+    in property <bool> enabled: true;
+    callback change(int);
+    // The slider and editor keep their own editable shadows: internal edits
+    // would otherwise break one-way bindings, so the int mirror re-syncs them
+    // whenever the confirmed value arrives back from the host.
+    private property <float> slider-value: root.mbps;
+    in-out property <string> editor-text: "" + root.mbps;
+    changed mbps => {
+        root.slider-value = root.mbps;
+        root.editor-text = "" + root.mbps;
+    }
+    function commit-value(value: float) {
+        root.change(clamp(round(value), 1, 500));
+    }
+    value-text: root.mbps + " Mbps";
+    HorizontalLayout {
+        spacing: 8px;
+        FlatSurface {
+            height: 27px; horizontal-stretch: 1;
+            background: !root.enabled ? ControlStyle.disabled : ButtonStyle.surface;
+            border-radius: UiRadius.control;
+            outline-color: !root.enabled ? ButtonStyle.disabled-border : UiSurface.edge;
+            rail := Rectangle {
+                // Match the travel of the Fluent slider's 20px handle.
+                x: slider.x + 10px; width: slider.width - 20px;
+                height: 4px; y: (slider.height - self.height) / 2;
+                background: #d3d3d3; border-radius: 2px;
+                pure function position-for(value: float) -> length {
+                    return self.width * (value - slider.minimum) / (slider.maximum - slider.minimum);
+                }
+                pure function value-at(x: length) -> float {
+                    return slider.minimum + clamp(x / max(1px, self.width), 0, 1) * (slider.maximum - slider.minimum);
+                }
+                for index in 1: Rectangle {
+                    private property <int> mark: index * 100;
+                    x: rail.position-for(self.mark) - self.width / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 2px; height: 9px;
+                    border-radius: 1px; background: rail.background;
+                }
+                Rectangle {
+                    width: 13px; height: self.width; border-radius: self.width / 2;
+                    x: rail.position-for(root.slider-value) - self.width / 2;
+                    y: (parent.height - self.height) / 2;
+                    background: white; border-width: 1.5px; border-color: #808080;
+                }
+            }
+            slider := Slider {
+                opacity: 0;
+                x: 5px; y: 0px; width: parent.width - 10px; height: parent.height;
+                orientation: horizontal; minimum: 1; maximum: 500; step: 1;
+                value <=> root.slider-value;
+                accessible-label: StreamStrings.video-bitrate;
+                enabled: root.enabled;
+                released(value) => { root.commit-value(value); }
+            }
+            TouchArea {
+                enabled: root.enabled;
+                private property <length> grab-offset;
+                private property <bool> dragging;
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left {
+                        if event.kind == PointerEventKind.down {
+                            slider.focus();
+                            self.dragging = false;
+                            let x = self.mouse-x - rail.x;
+                            let value = rail.value-at(x);
+                            let tick = clamp(round(value / 100) * 100, 1, 500);
+                            let snap-distance = 6px;
+                            if x <= snap-distance {
+                                self.dragging = true;
+                                root.slider-value = 1;
+                            } else if x >= rail.width - snap-distance {
+                                self.dragging = true;
+                                root.slider-value = 500;
+                            } else if abs(x - rail.position-for(tick)) <= snap-distance {
+                                self.dragging = true;
+                                root.slider-value = tick;
+                            } else {
+                                self.grab-offset = x - rail.position-for(root.slider-value);
+                            }
+                        } else if event.kind == PointerEventKind.up {
+                            root.commit-value(root.slider-value);
+                        }
+                    }
+                }
+                moved => {
+                    if self.pressed && (self.dragging || abs(self.mouse-x - self.pressed-x) > 3px) {
+                        self.dragging = true;
+                        root.slider-value = rail.value-at(self.mouse-x - rail.x - self.grab-offset);
+                    }
+                }
+            }
+        }
+        editor := RoundedLineEdit {
+            width: 64px; height: 27px;
+            input-type: InputType.decimal;
+            placeholder-text: "1-500";
+            enabled: root.enabled;
+            // Commit on Enter only: mid-typing values should not fire
+            // per-keystroke video-settings requests.
+            text <=> root.editor-text;
+            accepted => {
+                if (self.text != "") { root.commit-value(self.text.to-float()); }
+            }
+        }
+    }
+}
+
 component VideoSettingRow inherits StreamSettingRow {
     in property <[string]> options;
     in property <int> selected;
@@ -436,7 +547,7 @@ export component StreamWindow inherits Window {
     in property <bool> video-settings-enabled: false;
     in property <string> video-settings-feedback: "";
     in-out property <int> video-quality-index: 2;
-    in-out property <int> video-bitrate-index: -1;
+    in-out property <int> video-bitrate-mbps: 20;
     in property <bool> high-frame-rate-supported;
     private property <[string]> standard-frame-rates: ["30 fps", "60 fps"];
     private property <[string]> all-frame-rates: ["30 fps", "60 fps", "120 fps", "144 fps"];
@@ -594,7 +705,7 @@ export component StreamWindow inherits Window {
         + (root.swap-macos-ctrl-cmd-visible ? 36px : 0px)
         + (root.remote-resolution-visible ? 57px + (root.remote-resolution-feedback == "" ? 0px : 32px) : 0px)
         + (root.display-scale-visible ? 57px + (root.display-scale-feedback == "" ? 0px : 32px) : 0px)
-        + (root.video-quality-index == 3 ? 57px : 0px);
+        + 57px;
     private property <length> video-menu-height: min(root.settings-content-height,
         max(control.y, video.height - control.y - root.control-toolbar-height) - root.control-panel-gap);
     private property <length> video-menu-x: min(max(4px, control.x + video-button.x), video.width - root.video-menu-width - 4px);
@@ -1951,33 +2062,28 @@ export component StreamWindow inherits Window {
                         }
                         VideoSettingRow {
                             label: StreamStrings.video-quality;
-                            options: [StreamStrings.quality-low, StreamStrings.quality-medium, StreamStrings.quality-high, StreamStrings.quality-custom];
+                            options: [StreamStrings.quality-low, StreamStrings.quality-medium, StreamStrings.quality-high];
                             selected: root.video-quality-index; enabled: root.video-settings-enabled;
-                            choose(index) => { root.change-video-settings(index, root.frame-rate-index, root.adaptation-policy-index, root.video-bitrate-index); }
-                        }
-                        if root.video-quality-index == 3: VerticalLayout {
-                            spacing: 4px;
-                            Text { text: StreamStrings.video-bitrate; color: #5c626c; font-size: 11px; height: 18px; }
-                            SettingsSelect {
-                                height: 27px;
-                                width: parent.width;
-                                maximum-popup-height: 240px;
-                                model: ["1 Mbps", "2 Mbps", "3 Mbps", "5 Mbps", "8 Mbps", "10 Mbps", "15 Mbps", "20 Mbps", "30 Mbps", "50 Mbps", "80 Mbps", "100 Mbps", "150 Mbps", "200 Mbps", "300 Mbps", "500 Mbps"];
-                                current-index <=> root.video-bitrate-index;
-                                enabled: root.video-settings-enabled;
-                                selected(index) => { root.change-video-settings(3, root.frame-rate-index, root.adaptation-policy-index, index); }
+                            // Presets map 0/1/2 -> 2/10/20 Mbps and send the cap along.
+                            choose(index) => {
+                                root.video-bitrate-mbps = [2, 10, 20][index];
+                                root.change-video-settings(index, root.frame-rate-index, root.adaptation-policy-index, root.video-bitrate-mbps);
                             }
+                        }
+                        BitrateRow {
+                            mbps <=> root.video-bitrate-mbps; enabled: root.video-settings-enabled;
+                            change(value) => { root.change-video-settings(root.video-quality-index, root.frame-rate-index, root.adaptation-policy-index, value); }
                         }
                         VideoSettingRow {
                             label: StreamStrings.frame-rate; options: root.high-frame-rate-supported ? root.all-frame-rates : root.standard-frame-rates;
                             selected: root.frame-rate-index; enabled: root.video-settings-enabled;
-                            choose(index) => { root.change-video-settings(root.video-quality-index, index, root.adaptation-policy-index, root.video-bitrate-index); }
+                            choose(index) => { root.change-video-settings(root.video-quality-index, index, root.adaptation-policy-index, root.video-bitrate-mbps); }
                         }
                         VideoSettingRow {
                             label: StreamStrings.adaptation-policy;
                             options: [StreamStrings.priority-frame-rate, StreamStrings.priority-quality, StreamStrings.priority-balanced];
                             selected: root.adaptation-policy-index; enabled: root.video-settings-enabled;
-                            choose(index) => { root.change-video-settings(root.video-quality-index, root.frame-rate-index, index, root.video-bitrate-index); }
+                            choose(index) => { root.change-video-settings(root.video-quality-index, root.frame-rate-index, index, root.video-bitrate-mbps); }
                         }
                         if !root.video-settings-enabled || root.video-settings-feedback != "": Text {
                             text: root.video-settings-enabled ? root.video-settings-feedback : StreamStrings.video-settings-unavailable; wrap: word-wrap;
