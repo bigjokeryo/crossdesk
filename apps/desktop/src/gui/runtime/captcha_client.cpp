@@ -5,6 +5,10 @@
 #include <string>
 #include <vector>
 
+#if !defined(CPPHTTPLIB_OPENSSL_SUPPORT)
+#error \"The captcha endpoint is served over https: cpp-httplib must be built with OpenSSL support\"
+#endif
+
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
