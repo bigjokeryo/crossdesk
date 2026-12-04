@@ -10,12 +10,14 @@ thread_local WindowFullscreenShortcut* WindowFullscreenShortcut::active_ = nullp
 
 WindowFullscreenShortcut::~WindowFullscreenShortcut() {
   if (hook_) {
+    if (active_ == this) active_ = nullptr;
     UnhookWindowsHookEx(hook_);
-    active_ = nullptr;
   }
 }
 
 bool WindowFullscreenShortcut::Start(std::function<bool(HWND)> request) {
+  // Already installed: report success so per-tick retry callers do not warn.
+  if (active_ == this) return true;
   if (active_) return false;
   hook_ = SetWindowsHookExW(WH_GETMESSAGE, Filter, nullptr, GetCurrentThreadId());
   if (!hook_) return false;

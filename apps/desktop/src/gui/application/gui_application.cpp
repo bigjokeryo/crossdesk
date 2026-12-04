@@ -1606,7 +1606,13 @@ void GuiApplication::InitializeUi() {
         }
         return false;
       })) {
-    LOG_WARN("Could not install the fullscreen shortcut for window keyboard input");
+    static int64_t last_warn_ms = 0;
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now_ms - last_warn_ms > 10000) {
+      last_warn_ms = now_ms;
+      LOG_WARN("Could not install the fullscreen shortcut for window keyboard input");
+    }
   }
 #endif
   const auto last_presented = config_center_->GetLastPresentedRelease();
@@ -2980,7 +2986,13 @@ void GuiApplication::Tick() {
         }
         return false;
       })) {
-    LOG_WARN("Could not install the fullscreen shortcut for window keyboard input");
+    static int64_t last_warn_ms = 0;
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now_ms - last_warn_ms > 10000) {
+      last_warn_ms = now_ms;
+      LOG_WARN("Could not install the fullscreen shortcut for window keyboard input");
+    }
   }  // Retry a transient native-window creation failure.
     if (ui_->session_end.Ending()) exit_ = true;
   }
