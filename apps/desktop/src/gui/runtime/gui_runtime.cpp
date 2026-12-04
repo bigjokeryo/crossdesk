@@ -281,6 +281,46 @@ void GuiRuntime::SetLoginServerAccount() {
   if (!events) return;
   ApplyServerAccount(*events);
 }
+
+DeviceLogin::CaptchaStatus GuiRuntime::CaptchaStatus() {
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    events = peer_events_;
+  }
+  return events ? events->Login().Captcha() : DeviceLogin::CaptchaStatus{};
+}
+
+bool GuiRuntime::CompleteDeviceCaptcha(const std::string& ticket) {
+  MiniRtcPeerPtr* peer = nullptr;
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    peer = peer_;
+    events = peer_events_;
+  }
+  if (!peer || !events) return false;
+  std::string login;
+  if (!events->Login().PrepareCaptchaLogin(ticket, &login)) {
+    LOG_WARN("Cannot retry the gated login: no pending device login template");
+    return false;
+  }
+  // The connection is still open and unauthenticated: a fresh login request on
+  // the same websocket asks for a new challenge, which signs the ticket in.
+  const int result = PeerSendSignalMessage(peer, login.data(), login.size());
+  LOG_INFO("Retry device login with the puzzle ticket: result={}", result);
+  return result == 0;
+}
+
+void GuiRuntime::CancelDeviceCaptcha() {
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    events = peer_events_;
+  }
+  if (events) events->Login().CancelCaptcha();
+}
+
 int GuiRuntime::CreateConnectionPeer() {
   // The managed frontend peer is a local IPC proxy and never calls MiniRtcInit.
   if (!managed_host_frontend_ && !IdConnectionsAllowed()) return 0;
@@ -288,7 +328,9 @@ int GuiRuntime::CreateConnectionPeer() {
   if (connection_peer_cleanup_.valid()) return 0;
   {
     std::unique_lock lock(remote_sessions_mutex_);
-    peer_events_ = std::make_shared<PeerEventHandler>(*this, unattended_host_ ? nullptr : thumbnail_);
+    // The ID signaling login is the only one that can surface the slide puzzle.
+    peer_events_ = std::make_shared<PeerEventHandler>(*this,
+        unattended_host_ ? nullptr : thumbnail_, true);
   }
   // The login exchange hook injects the self-hosted server credentials into
   // the signaling login JSON.

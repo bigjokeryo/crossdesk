@@ -107,8 +107,11 @@ void PeerEventHandler::SendClientInfo(MiniRtcPeerPtr* peer,
   }
 }
 
-PeerEventHandler::PeerEventHandler(GuiRuntime& owner, std::shared_ptr<Thumbnail> incoming_history)
+PeerEventHandler::PeerEventHandler(GuiRuntime& owner, std::shared_ptr<Thumbnail> incoming_history,
+                                   bool interactive_login)
     : owner_(owner), incoming_history_(std::move(incoming_history)) {
+  device_login_.SetInteractive(interactive_login);
+  device_login_.SetLoginTicketStore(owner_.login_ticket_store_.get());
   owner_.transfers_.Connected(this, "");
 }
 

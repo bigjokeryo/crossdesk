@@ -31,6 +31,7 @@
 #include "runtime/disconnect_lock_policy.h"
 #include "runtime/display_resolution_restoration.h"
 #include "runtime/announcement_inbox.h"
+#include "runtime/device_login_ticket_store.h"
 #include "runtime/peer_event_handler.h"
 #include "runtime/peer_transport.h"
 #include "runtime/privacy_session_policy.h"
@@ -102,6 +103,12 @@ class GuiRuntime : protected gui_detail::GuiState {
   // peer owns its own handler, so a handler created after the last settings save
   // would otherwise log in without the account and be rejected by the gate.
   void ApplyServerAccount(PeerEventHandler& events) const;
+  // Slide-puzzle gate of the interactive GUI signaling login. The UI thread
+  // polls CaptchaStatus() while connecting and retries the login with the
+  // ticket of a solved puzzle through CompleteDeviceCaptcha().
+  DeviceLogin::CaptchaStatus CaptchaStatus();
+  bool CompleteDeviceCaptcha(const std::string& ticket);
+  void CancelDeviceCaptcha();
   // Called only on the owning GUI/host thread. A managed frontend may keep
   // its local IPC proxy but must not start independent ID viewer peers.
   bool IdConnectionsAllowed() const;
@@ -188,6 +195,9 @@ class GuiRuntime : protected gui_detail::GuiState {
   bool RemoveTrustedDevice(const std::string& public_key);
   int SendTrustMessage(const std::string& remote_id, const nlohmann::json& message);
   std::unique_ptr<TrustedDevices> trusted_devices_;
+  // Long-lived device ticket: the puzzle is solved once, then every signaling
+  // connection of this device skips it until the server-side ticket expires.
+  std::unique_ptr<DeviceLoginTicketStore> login_ticket_store_;
   struct ControllerTrust {
     PeerEventHandler* events = nullptr;
     std::string nonce;

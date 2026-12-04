@@ -2,24 +2,42 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include "rd_log.h"
+#include "runtime/device_login_ticket_store.h"
 #include "runtime/trusted_devices.h"
 
 namespace crossdesk {
+namespace {
+
+// Acknowledge a login the server gated behind the puzzle. The message is
+// deliberately of an unknown type: the server only logs it and keeps the
+// connection open, while miniRTC treats it as consumed instead of failing the
+// whole login (which would drop the connection before the puzzle is solved).
+constexpr const char* kCaptchaPendingType = "captcha_pending";
+
+int WriteReply(const nlohmann::json& reply, char* response, size_t capacity) {
+  const auto text = reply.dump();
+  if (text.empty() || text.size() > capacity) return -1;
+  std::memcpy(response, text.data(), text.size());
+  return static_cast<int>(text.size());
+}
+
+}  // namespace
+
 int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json& message,
     const TrustedDevices* identity, char* response, size_t capacity) {
   auto output = [&](const nlohmann::json& reply) {
-    const auto text = reply.dump();
-    if (text.empty() || text.size() > capacity) return -1;
-    std::memcpy(response, text.data(), text.size());
-    return static_cast<int>(text.size());
+    return WriteReply(reply, response, capacity);
   };
+  std::lock_guard<std::mutex> lock(state_mutex_);
   if (stage == MiniRtcSignalExchangeStage::PrepareLogin) {
     phase_ = Phase::Idle;
     used_password_ = false;
     password_.clear();
     request_ = message;
+    ResetCaptchaLocked();
     if (!identity) {
       LOG_ERROR("Device login: local identity is unavailable, refusing to send a login without it");
       return -1;
@@ -44,9 +62,19 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
         request_.erase("account_password");
       }
     }
-    LOG_INFO("Login request prepared: identity=ok account={} password={} bytes={}",
+    // The long-lived device ticket skips the puzzle until it expires. The
+    // server is authoritative: a stale value is rejected there and cleared.
+    if (ticket_store_) {
+      const auto ticket = ticket_store_->Get();
+      if (ticket.valid()) {
+        request_["captcha_ticket"] = ticket.token;
+        captcha_ticket_sent_ = ticket.token;
+      }
+    }
+    LOG_INFO("Login request prepared: identity=ok account={} password={} ticket={} bytes={}",
              server_account_.empty() ? "empty" : "set",
              server_account_password_.empty() ? "empty" : "set",
+             captcha_ticket_sent_.empty() ? "empty" : "set",
              static_cast<int>(request_.dump().size()));
     phase_ = Phase::AwaitingChallenge;
     return output(request_);
@@ -72,16 +100,29 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     reply["device_key"]["nonce"] = nonce;
     reply["device_key"]["signature"] = identity->Sign(transcript);
     phase_ = Phase::AwaitingResult;
-    password_.clear();
     return output(reply);
   }
   if (type == "login") {
-    if (message.at("status") == "success") {
+    const auto status = message.value("status", "");
+    if (status == "fail" && message.value("error_code", "") == "CAPTCHA_REQUIRED") {
+      return HandleCaptchaRequiredLocked(message, response, capacity);
+    }
+    if (status == "success") {
       if (phase_ != Phase::AwaitingResult || message.value("device_key_version", 0) != 1) return -1;
       const auto assigned = message.at("user_id").get<std::string>();
       const auto expected = request_.at("user_id").get<std::string>();
       if (assigned.empty() || (!expected.empty() && assigned != expected)) return -1;
       recovery_ = Recovery::Idle;
+      if (ticket_store_) {
+        const auto token = message.value("device_login_ticket", std::string{});
+        const auto expires_at = message.value("device_login_ticket_expires_at", std::int64_t{0});
+        if (!token.empty() && expires_at > 0) {
+          ticket_store_->Set(token, expires_at);
+        } else if (expires_at > 0) {
+          // A device-ticket login only renews the expiry of the same ticket.
+          ticket_store_->Touch(expires_at);
+        }
+      }
       // Self-hosted server account verification (sent only when the server
       // has accounts enabled). A failed account check leaves this device
       // authenticated but offline/permission-limited on that server.
@@ -106,7 +147,7 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
                  account_error_);
       }
     }
-    if (message.at("status") == "fail" &&
+    if (status == "fail" &&
         message.value("error_code", "") == "AUTHENTICATION_FAILED" &&
         !request_.at("user_id").get_ref<const std::string&>().empty()) {
       auto expected = Recovery::Idle;
@@ -114,7 +155,7 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     }
     {
       std::lock_guard<std::mutex> lock(account_mutex_);
-      if (message.value("status", "") != "success") {
+      if (status != "success") {
         account_error_.clear();
         account_devices_.clear();
       }
@@ -122,8 +163,101 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     password_.clear();
     request_.clear();
     phase_ = Phase::Idle;
+    ResetCaptchaLocked();
   }
   return 0;
+}
+
+bool DeviceLogin::Pending() const {
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  return phase_ != Phase::Idle;
+}
+
+DeviceLogin::CaptchaStatus DeviceLogin::Captcha() const {
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  CaptchaStatus status;
+  status.required = captcha_required_;
+  status.submitted = captcha_submitted_;
+  status.ticket_state = captcha_ticket_state_;
+  status.retry_after = captcha_retry_after_;
+  return status;
+}
+
+bool DeviceLogin::PrepareCaptchaLogin(const std::string& ticket, std::string* login) {
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  if (!login || !BuildCaptchaLoginLocked(ticket)) return false;
+  *login = request_.dump();
+  return true;
+}
+
+void DeviceLogin::CancelCaptcha() {
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  ResetCaptchaLocked();
+  phase_ = Phase::Idle;
+  request_.clear();
+  password_.clear();
+}
+
+bool DeviceLogin::BuildCaptchaLoginLocked(const std::string& ticket) {
+  if (!request_.is_object() || request_.empty()) return false;
+  if (ticket.empty()) {
+    request_.erase("captcha_ticket");
+  } else {
+    request_["captcha_ticket"] = ticket;
+  }
+  captcha_ticket_sent_ = ticket;
+  captcha_submitted_ = true;
+  phase_ = Phase::AwaitingChallenge;
+  return true;
+}
+
+int DeviceLogin::HandleCaptchaRequiredLocked(const nlohmann::json& message,
+                                             char* response, size_t capacity) {
+  const auto state = message.value("captcha_ticket_state", std::string{});
+  const auto retry_after = message.value("retry_after", 0);
+  const std::string sent = captcha_ticket_sent_;
+  const auto stored = ticket_store_ ? ticket_store_->Get()
+                                    : DeviceLoginTicketStore::Ticket{};
+  // Another connection of this device may have rotated the ticket after this
+  // login was sent (the server keeps one ticket per device). Prefer the newer
+  // ticket over asking the user to solve the puzzle again.
+  if (!captcha_auto_retried_ && !stored.token.empty() && stored.token != sent) {
+    if (BuildCaptchaLoginLocked(stored.token)) {
+      captcha_auto_retried_ = true;
+      captcha_required_ = false;
+      captcha_submitted_ = false;
+      LOG_INFO("Device login gated by the puzzle: retrying with the ticket of another connection");
+      return WriteReply(request_, response, capacity);
+    }
+  }
+  const bool stale = state == "expired" || state == "account_mismatch" ||
+                     state == "device_key_changed";
+  if (stale && ticket_store_ && ticket_store_->Matches(sent)) ticket_store_->Clear();
+  captcha_ticket_state_ = state;
+  captcha_retry_after_ = retry_after;
+  captcha_submitted_ = false;
+  if (!interactive_) {
+    LOG_WARN("Device login requires the slide puzzle (state={}) on a connection with no user interface",
+             state);
+    captcha_required_ = false;
+    return -1;
+  }
+  // Keep request_ and password_: the retry has to ask for a fresh challenge
+  // and sign it with the same identity (and password for legacy devices).
+  captcha_required_ = true;
+  phase_ = Phase::Idle;
+  LOG_INFO("Device login requires the slide puzzle (ticket_state={}, retry_after={})",
+           state, retry_after);
+  return WriteReply(nlohmann::json{{"type", kCaptchaPendingType}}, response, capacity);
+}
+
+void DeviceLogin::ResetCaptchaLocked() {
+  captcha_required_ = false;
+  captcha_submitted_ = false;
+  captcha_auto_retried_ = false;
+  captcha_ticket_state_.clear();
+  captcha_ticket_sent_.clear();
+  captcha_retry_after_ = 0;
 }
 
 std::string DeviceLogin::AccountError() const {

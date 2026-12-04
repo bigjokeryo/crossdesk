@@ -8,6 +8,7 @@
 #define _DEVICE_LOGIN_H_
 
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -17,14 +18,45 @@
 
 namespace crossdesk {
 class TrustedDevices;
+class DeviceLoginTicketStore;
 
 // One signaling connection's application authentication, owned by its callbacks.
 class DeviceLogin {
  public:
+  // The slide-puzzle gate state of the last login attempt. The signal thread
+  // publishes it; the UI thread polls it to show or close the puzzle panel.
+  struct CaptchaStatus {
+    bool required = false;
+    // The puzzle was solved and a login carrying the ticket is in flight.
+    bool submitted = false;
+    // Server-side state of the ticket we sent: missing/expired/invalid/...
+    std::string ticket_state;
+    int retry_after = 0;
+  };
+
   int Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json& message,
                const TrustedDevices* identity, char* response, size_t capacity);
-  bool Pending() const { return phase_ != Phase::Idle; }
+  bool Pending() const;
   bool UsedPassword() const { return used_password_; }
+
+  CaptchaStatus Captcha() const;
+  // Rebuild the login request with the ticket of a solved puzzle. The reply
+  // carried by this request asks the server for a fresh challenge, which then
+  // signs the ticket into the login. Returns false when there is nothing to
+  // retry (no gated login, or the exchange already completed).
+  bool PrepareCaptchaLogin(const std::string& ticket, std::string* login);
+  // Abandon the puzzle gate: the pending login is dropped and the connection
+  // has to be closed by the owner.
+  void CancelCaptcha();
+
+  // Shared, persistent device ticket store of this process. May be null when
+  // the local identity is unavailable: the puzzle still works, it is just
+  // never remembered.
+  void SetLoginTicketStore(DeviceLoginTicketStore* store) { ticket_store_ = store; }
+  // Only the GUI login drives the puzzle panel; session connections resume
+  // silently from the store. Non-interactive logins fail when the puzzle is
+  // required and no rotated ticket is available.
+  void SetInteractive(bool interactive) { interactive_ = interactive; }
 
   // Server account credentials for custom/self-hosted signaling servers.
   // Empty username means public server: no account fields in the login JSON.
@@ -66,6 +98,23 @@ class DeviceLogin {
   std::vector<std::string> account_devices_;
   Phase phase_ = Phase::Idle;
   bool used_password_ = false;
+
+  // Guards request_/password_/phase_ against the UI thread (puzzle submit) and
+  // the captcha fields against the UI thread (panel polling).
+  mutable std::mutex state_mutex_;
+  void ResetCaptchaLocked();
+  bool BuildCaptchaLoginLocked(const std::string& ticket);
+  int HandleCaptchaRequiredLocked(const nlohmann::json& message,
+                                  char* response, size_t capacity);
+
+  DeviceLoginTicketStore* ticket_store_ = nullptr;
+  bool interactive_ = false;
+  bool captcha_required_ = false;
+  bool captcha_submitted_ = false;
+  bool captcha_auto_retried_ = false;
+  std::string captcha_ticket_state_;
+  std::string captcha_ticket_sent_;
+  int captcha_retry_after_ = 0;
 };
 }  // namespace crossdesk
 

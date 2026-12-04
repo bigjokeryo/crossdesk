@@ -8,6 +8,9 @@ void GuiRuntime::InitializeTrustedDevices(const std::filesystem::path& directory
   try {
     trusted_devices_ = std::make_unique<TrustedDevices>(
         directory, cache_path_, config_center_ && config_center_->IsTrustedDevicesOnly());
+    // The device login ticket lives in the same persistent identity document,
+    // so every connection of this process shares one value.
+    login_ticket_store_ = std::make_unique<DeviceLoginTicketStore>(directory);
   } catch (const std::exception& error) {
     LOG_ERROR("Cannot load trusted devices: {}", error.what());
     // The independent persisted switch stays enabled on identity/store failure.
