@@ -5836,6 +5836,10 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
     main->set_self_host_settings_open(true);
     return false;
   }
+  // Saved account settings must reach the running login exchange; otherwise a
+  // reconnect keeps sending the previous (possibly empty) account.
+  SetLoginServerAccount();
+
   if (config_center_->SetIpDirectEnabled(main->get_ip_direct_enabled_draft()) != 0) {
     if (wall_changed && !previous_wall.Save(shared_wall_path))
       LOG_ERROR("Failed to restore DeskHub settings after IP direct save failure");

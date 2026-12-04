@@ -96,6 +96,8 @@ class GuiRuntime : protected gui_detail::GuiState {
   // before releasing that lock, so removal cannot race a raw Peer use.
   std::map<std::string, LanController> lan_controllers_;
   int CreateConnectionPeer();
+  // Re-arm the signaling login exchange with the saved account credentials.
+  void SetLoginServerAccount();
   // Called only on the owning GUI/host thread. A managed frontend may keep
   // its local IPC proxy but must not start independent ID viewer peers.
   bool IdConnectionsAllowed() const;

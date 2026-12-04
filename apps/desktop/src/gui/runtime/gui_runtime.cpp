@@ -252,19 +252,18 @@ bool GuiRuntime::PublishSharedIdentity(bool include_config) {
   return true;
 }
 
-int GuiRuntime::CreateConnectionPeer() {
-  // The managed frontend peer is a local IPC proxy and never calls MiniRtcInit.
-  if (!managed_host_frontend_ && !IdConnectionsAllowed()) return 0;
-  // Tick retries after the old peer's leave notification and socket shutdown.
-  if (connection_peer_cleanup_.valid()) return 0;
+void GuiRuntime::SetLoginServerAccount() {
+  // Re-arm the running login exchange with the current account settings so a
+  // save (or a reconnect) does not keep sending the previous, possibly empty
+  // account and getting rejected by the server account gate.
+  std::shared_ptr<PeerEventHandler> events;
   {
     std::unique_lock lock(remote_sessions_mutex_);
-    peer_events_ = std::make_shared<PeerEventHandler>(*this, unattended_host_ ? nullptr : thumbnail_);
+    events = peer_events_;
   }
-  // The login exchange hook injects the self-hosted server credentials into
-  // the signaling login JSON.
+  if (!events) return;
   const bool self_hosted_login = config_center_->IsSelfHosted();
-  peer_events_->Login().SetServerAccount(
+  events->Login().SetServerAccount(
       self_hosted_login ? config_center_->GetServerAccountUsername()
                         : std::string{},
       self_hosted_login ? config_center_->GetServerAccountPassword()
@@ -277,6 +276,19 @@ int GuiRuntime::CreateConnectionPeer() {
            self_hosted_login && !config_center_->GetServerAccountPassword().empty()
                ? "<set>"
                : "<empty>");
+}
+int GuiRuntime::CreateConnectionPeer() {
+  // The managed frontend peer is a local IPC proxy and never calls MiniRtcInit.
+  if (!managed_host_frontend_ && !IdConnectionsAllowed()) return 0;
+  // Tick retries after the old peer's leave notification and socket shutdown.
+  if (connection_peer_cleanup_.valid()) return 0;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    peer_events_ = std::make_shared<PeerEventHandler>(*this, unattended_host_ ? nullptr : thumbnail_);
+  }
+  // The login exchange hook injects the self-hosted server credentials into
+  // the signaling login JSON.
+  SetLoginServerAccount();
   params_.use_cfg_file = false;
 
   std::string signal_server_ip;
