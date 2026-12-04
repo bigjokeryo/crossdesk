@@ -115,9 +115,24 @@ void GuiRuntime::PublishLocalHostStatus() {
   const bool account_rejected = !account_error.empty();
   const auto captcha = peer_events_ ? peer_events_->Login().Captcha()
                                     : DeviceLogin::CaptchaStatus{};
+  // The frontend cannot see the host's transport failures, so publish the
+  // status code and the endpoint it failed against; the status bar explains
+  // certificate and connection errors from these fields.
+  std::string signal_endpoint;
+  if (config_center_) {
+    const std::string configured = config_center_->GetSignalServerHost();
+    const auto cut = configured.find_first_of("/?");
+    const std::string host =
+        cut == std::string::npos ? configured : configured.substr(0, cut);
+    if (!host.empty())
+      signal_endpoint =
+          host + ":" + std::to_string(config_center_->GetSignalServerPort());
+  }
   Json status{{"op", "status"},
       {"online", signal_connected_.load() && !account_rejected},
       {"account_error", account_error},
+      {"signal_status", static_cast<int>(signal_status_)},
+      {"signal_endpoint", signal_endpoint},
       {"captcha_required", captcha.required},
       {"captcha_retry_after", captcha.retry_after},
       {"identity", settings_.ActiveIdentity()}, {"self_hosted", config_center_->IsSelfHosted()},

@@ -25,6 +25,10 @@ struct ServerTrustInfo {
   std::string issuer;
   std::string fingerprint_sha256;  // "AA:BB:..."
   std::vector<std::uint8_t> root_der;
+  // Set when the chain ends at a CA certificate instead of a self-signed root
+  // (ACME, commercial CAs). Such anchors ship with the operating system, so
+  // the SYSTEM host verifies the server without installing anything.
+  bool public_chain = false;
 };
 
 struct ServerTrustResult {

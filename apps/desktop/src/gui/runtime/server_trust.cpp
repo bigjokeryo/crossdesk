@@ -145,7 +145,13 @@ ServerTrustResult FetchServerTrust(const std::string& host, int port) {
     return result;
   }
   if (X509_check_issued(root, root) != X509_V_OK) {
-    result.error = "the server does not send its self-signed root certificate";
+    // The chain stops at an intermediate: the trust anchor is a CA that ships
+    // with the operating system (ACME, commercial CAs), so there is nothing to
+    // install for the SYSTEM host. Name the last element for the settings log.
+    result.info.public_chain = true;
+    result.info.subject = NameToString(X509_get_subject_name(root));
+    result.info.issuer = NameToString(X509_get_issuer_name(root));
+    result.ok = true;
     return result;
   }
 

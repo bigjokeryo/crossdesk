@@ -811,6 +811,9 @@ export component MainWindow inherits Window {
     in property <bool> signal-tls-error: false;
     in property <bool> signal-account-error: false;
     in property <string> signal-account-error-text: "";
+    // Explains a transport failure (certificate, endpoint, rejected close) in
+    // the status bar; empty while the signaling connection is healthy.
+    in property <string> connection-error-detail: "";
     in property <[RecentConnection]> recent-connections;
     in-out property <bool> recent-incoming: false;
     callback recent-direction-selected();
@@ -2466,6 +2469,14 @@ export component MainWindow inherits Window {
                         : root.signal-reconnecting ? UiStrings.signal-reconnecting
                         : UiStrings.signal-disconnected;
                     color: WorkbenchStyle.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                if status-bar.sig-shown && root.connection-error-detail != "": Text {
+                    min-width: 0px;
+                    overflow: elide;
+                    text: root.connection-error-detail;
+                    color: #d65252;
                     font-size: 11px;
                     vertical-alignment: center;
                 }

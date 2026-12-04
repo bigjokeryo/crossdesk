@@ -4041,6 +4041,41 @@ void GuiApplication::SyncMainWindow() {
                                          localization_language_index_))
           : UiText(localization::Literal("服务器要求账号校验",
                                          localization_language_index_));
+  // The frontend does not own the transport, so the persistent host publishes
+  // its status code and the endpoint it dialed. Name them on the status bar
+  // instead of leaving a bare "disconnected" for a certificate failure.
+  int effective_signal_status = static_cast<int>(signal_status_);
+  std::string signal_endpoint;
+  if (managed_host_frontend_) {
+    effective_signal_status = local_host_status_.values.value(
+        "signal_status", effective_signal_status);
+    signal_endpoint =
+        local_host_status_.values.value("signal_endpoint", std::string{});
+  }
+  if (signal_endpoint.empty()) {
+    std::string host;
+    int port = 0;
+    if (SelfHostServerEndpoint(&host, &port))
+      signal_endpoint = host + ":" + std::to_string(port);
+  }
+  const bool tls_cert_error =
+      effective_signal_status ==
+      static_cast<int>(MiniRtcSignalStatus::MiniRtcSignalTlsCertError);
+  const bool connect_failed =
+      effective_signal_status ==
+      static_cast<int>(MiniRtcSignalStatus::MiniRtcSignalFailed);
+  slint::SharedString connection_error_detail;
+  if (!signal_usable && tls_cert_error) {
+    std::string detail = localization::Literal(
+        "服务器证书无效或已过期，正在自动重试", localization_language_index_);
+    if (!signal_endpoint.empty()) detail += " · " + signal_endpoint;
+    connection_error_detail = UiText(detail);
+  } else if (!signal_usable && connect_failed) {
+    std::string detail =
+        localization::Literal("未连接服务器", localization_language_index_);
+    if (!signal_endpoint.empty()) detail += " · " + signal_endpoint;
+    connection_error_detail = UiText(detail);
+  }
 #ifdef _WIN32
   // Windows installs always run the background service, so the host chip is
   // meaningful on every machine: show "not running" when this frontend does
@@ -4073,8 +4108,8 @@ void GuiApplication::SyncMainWindow() {
     main->set_signal_connected(signal_usable);
     main->set_identity_rejected(identity_rejected);
     main->set_signal_reconnecting(signal_reconnecting);
-    main->set_signal_tls_error(signal_status_ ==
-                                    MiniRtcSignalStatus::MiniRtcSignalTlsCertError);
+    main->set_signal_tls_error(tls_cert_error);
+    main->set_connection_error_detail(connection_error_detail);
     main->set_signal_account_error(account_rejected);
     main->set_signal_account_error_text(account_error_text);
     main->set_update_available(update_available_);
@@ -4395,6 +4430,16 @@ void GuiApplication::SyncServerTrust() {
       return;
     }
     server_trust_failures_ = 0;
+    if (result.info.public_chain) {
+      // ACME or commercial CA chains end at an anchor that ships with the
+      // operating system. The SYSTEM host verifies them without an import
+      // step, so never ask the user to install anything.
+      LOG_INFO(
+          "Self-hosted server uses a public CA chain; the system trust store "
+          "applies");
+      server_trust_prompted_ = true;
+      return;
+    }
     if (IsRootTrustedByMachine(result.info.root_der) ||
         IsRootTrustedByUser(result.info.root_der)) {
       // The interactive process may already trust it while the SYSTEM host
