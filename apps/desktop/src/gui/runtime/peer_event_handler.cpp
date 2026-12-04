@@ -117,13 +117,21 @@ int PeerEventHandler::OnSignalExchange(MiniRtcSignalExchangeStage stage, const c
   auto* handler = static_cast<PeerEventHandler*>(user_data);
   if (!handler || !message) return -1;
   auto callback = handler->EnterCallback();
-  if (!callback || handler->owner_.config_center_->IsIpDirectOnly()) return -1;
+  if (!callback || handler->owner_.config_center_->IsIpDirectOnly()) {
+    LOG_WARN("Signal exchange stage {} skipped: callback={} ip_direct={}",
+        static_cast<int>(stage), callback ? 1 : 0,
+        handler->owner_.config_center_->IsIpDirectOnly() ? 1 : 0);
+    return -1;
+  }
   if (stage == MiniRtcSignalExchangeStage::IncomingMessage &&
       !handler->device_login_.Pending()) return 0;
   try {
-    return handler->device_login_.Exchange(stage,
+    const int result = handler->device_login_.Exchange(stage,
         nlohmann::json::parse(message, message + size),
         handler->owner_.trusted_devices_.get(), response, capacity);
+    LOG_INFO("Signal exchange stage {} handled: result={}", static_cast<int>(stage),
+        result);
+    return result;
   } catch (const std::exception&) {
     LOG_ERROR("Device login protocol or identity unavailable");
     return -1;

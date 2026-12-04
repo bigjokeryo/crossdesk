@@ -20,7 +20,10 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     used_password_ = false;
     password_.clear();
     request_ = message;
-    if (!identity) return -1;  // Never fall back when local key storage fails.
+    if (!identity) {
+      LOG_ERROR("Device login: local identity is unavailable, refusing to send a login without it");
+      return -1;
+    }  // Never fall back when local key storage fails.
     auto expected = Recovery::RegisterOnce;
     const auto login = recovery_.compare_exchange_strong(expected, Recovery::Idle)
         ? std::string{} : message.at("user_id").get<std::string>();

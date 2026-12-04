@@ -445,6 +445,7 @@ int GuiRuntime::CreateConnectionPeer() {
   }
   if (peer_) {
     LOG_INFO("Create peer instance successful");
+    LOG_INFO("MiniRTC log path: [{}]", dll_log_path_);
     LOG_DEBUG("Local client id: [{}]", client_id_);
 #ifdef _WIN32
     if (managed_host_frontend_) {

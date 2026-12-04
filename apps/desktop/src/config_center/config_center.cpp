@@ -458,6 +458,13 @@ std::string ConfigCenter::ExportSharedHostConfig(std::optional<bool> ip_only) co
   host.SetUnicode(true);
   host.SetLongValue(section_, "shared_identity_config_version", 1);
   host.SetBoolValue(section_, "enable_self_hosted", enable_self_hosted_);
+  // The unattended host instance runs as SYSTEM with its own profile, so the
+  // account must travel with the shared config or its bare login is rejected
+  // by the server account gate.
+  host.SetValue(section_, "server_account_username",
+                enable_self_hosted_ ? server_account_username_.c_str() : "");
+  host.SetValue(section_, "server_account_password",
+                enable_self_hosted_ ? server_account_password_.c_str() : "");
   host.SetValue(section_, "signal_server_host", signal_server_host_.c_str());
   host.SetLongValue(section_, "signal_server_port", signal_server_port_);
   host.SetLongValue(section_, "turn_mode", static_cast<long>(turn_mode_));
@@ -493,6 +500,8 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
   const bool ip_only = import_ip_policy
       ? host.GetBoolValue(section_, "ip_direct_only", false) : IsIpDirectOnly();
   const bool self_hosted = host.GetBoolValue(section_, "enable_self_hosted", false);
+  const std::string account_username = host.GetValue(section_, "server_account_username", "");
+  const std::string account_password = host.GetValue(section_, "server_account_password", "");
   const std::string server = host.GetValue(section_, "signal_server_host", "");
   const long port = host.GetLongValue(section_, "signal_server_port", 0);
   const long turn = host.GetLongValue(section_, "turn_mode", static_cast<long>(turn_mode_));
@@ -523,12 +532,18 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
                    {"disable_receiver_padding_probing",
                     disable_receiver_padding_probing ? "true" : "false"},
                    {"trusted_devices_only", trusted ? "true" : "false"},
-                   {"lock_on_disconnect", lock ? "true" : "false"}}) != 0) {
+                   {"lock_on_disconnect", lock ? "true" : "false"},
+                   {"server_account_username",
+                    self_hosted ? account_username : std::string{}},
+                   {"server_account_password",
+                    self_hosted ? account_password : std::string{}}}) != 0) {
     if (save_failed) *save_failed = true;
     return -1;
   }
   ip_direct_only_ = ip_only;
   enable_self_hosted_ = self_hosted;
+  server_account_username_ = self_hosted ? account_username : std::string{};
+  server_account_password_ = self_hosted ? account_password : std::string{};
   signal_server_host_ = server;
   signal_server_port_ = static_cast<int>(port);
   turn_mode_ = static_cast<TURN_MODE>(turn);
