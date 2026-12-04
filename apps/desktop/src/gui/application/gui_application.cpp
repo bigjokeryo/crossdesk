@@ -3961,12 +3961,18 @@ void GuiApplication::SyncMainWindow() {
     ui_->main->set_password_change_pending(password_change_pending_);
   }
   SyncIpOnlyPolicyUi();
+  // Account verification is part of being online: an unverified connection
+  // keeps the websocket open but the server drops its signals, so reporting
+  // it as online misleads the user.
+  const bool account_rejected =
+      peer_events_ && !peer_events_->Login().AccountError().empty();
   const bool signal_online = IdConnectionsAllowed() && signal_connected_.load();
+  const bool signal_usable = signal_online && !account_rejected;
 #ifdef _WIN32
   auto host_presence = ui::HostPresence::Unused;
   if (managed_host_frontend_) {
     const auto online = local_host_ && local_host_->Connected() && local_host_status_.values.contains("online")
-        ? std::optional<bool>(signal_online) : service_host_online_;
+        ? std::optional<bool>(signal_usable) : service_host_online_;
     host_presence = !online ? ui::HostPresence::Checking
                             : *online ? ui::HostPresence::Online : ui::HostPresence::Offline;
   }
@@ -3988,13 +3994,12 @@ void GuiApplication::SyncMainWindow() {
 #ifdef _WIN32
     main->set_host_presence(host_presence);
 #endif
-    main->set_signal_connected(signal_online);
+    main->set_signal_connected(signal_usable);
     main->set_identity_rejected(identity_rejected);
     main->set_signal_reconnecting(signal_reconnecting);
     main->set_signal_tls_error(signal_status_ ==
                                     MiniRtcSignalStatus::MiniRtcSignalTlsCertError);
-    main->set_signal_account_error(signal_online && peer_events_ &&
-                                   !peer_events_->Login().AccountError().empty());
+    main->set_signal_account_error(signal_online && account_rejected);
     main->set_update_available(update_available_);
     switch (update_checker_->status()) {
       case UpdateChecker::Status::Idle:

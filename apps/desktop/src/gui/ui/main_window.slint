@@ -2381,11 +2381,20 @@ export component MainWindow inherits Window {
                 clicked => { root.config-warning = ""; }
             }
         }
-        // Show availability for the selected connection mode.
+        // The local background host and the signaling server are separate
+        // concerns: show them as two independent status chips.
         if !root.gallery-mode: status-bar := Rectangle {
-            private property <bool> online: root.host-presence == HostPresence.unused
-                ? root.signal-connected : root.host-presence == HostPresence.online;
-            private property <bool> show-version: root.lan-mode || (self.online && !root.signal-tls-error);
+            private property <bool> host-shown: root.host-presence != HostPresence.unused;
+            private property <bool> sig-shown: !root.lan-mode;
+            private property <bool> show-version: root.lan-mode || (root.signal-connected && !root.signal-tls-error);
+            private property <bool> signal-ok: root.signal-connected && !root.signal-tls-error && !root.signal-account-error;
+            private property <color> host-dot: root.host-presence == HostPresence.online
+                ? WorkbenchStyle.success
+                : root.host-presence == HostPresence.checking ? #d6932b : #d65252;
+            private property <color> sig-dot: (root.signal-tls-error || root.signal-account-error)
+                ? #d65252
+                : !root.signal-connected ? (root.signal-reconnecting ? #d6932b : #d65252)
+                : WorkbenchStyle.success;
             y: parent.height - 28px;
             height: 28px;
             background: white;
@@ -2394,30 +2403,55 @@ export component MainWindow inherits Window {
                 height: 1px;
                 outline-color: UiSurface.separator;
             }
-            Rectangle {
-                x: 20px; y: 11px; width: 6px; height: 6px; border-radius: 3px;
-                background: root.lan-mode ? (root.lan-message != "" || root.lan-listener-error != "" ? #d6932b : root.lan-listening ? WorkbenchStyle.success : WorkbenchStyle.muted) : status-bar.online ? WorkbenchStyle.success : root.host-presence == HostPresence.checking || root.signal-tls-error || root.signal-reconnecting || root.signal-account-error ? #d6932b : #d65252;
-            }
             HorizontalLayout {
                 y: (parent.height - self.height) / 2;
                 height: self.preferred-height;
-                padding-left: 34px;
+                padding-left: 20px;
                 padding-right: 20px;
                 spacing: 8px;
+                if status-bar.host-shown: Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    y: (parent.height - 6px) / 2;
+                    background: status-bar.host-dot;
+                }
+                if status-bar.host-shown: Text {
+                    min-width: 0px;
+                    overflow: elide;
+                    text: root.host-presence == HostPresence.checking ? UiStrings.host-checking
+                        : root.host-presence == HostPresence.online ? UiStrings.host-online
+                        : UiStrings.host-offline;
+                    color: WorkbenchStyle.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                if status-bar.sig-shown: Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    y: (parent.height - 6px) / 2;
+                    background: status-bar.sig-dot;
+                }
+                if status-bar.sig-shown: Text {
+                    min-width: 0px;
+                    overflow: elide;
+                    text: root.signal-tls-error ? UiStrings.tls-error
+                        : root.signal-account-error ? UiStrings.signal-account-error
+                        : root.identity-rejected ? UiStrings.identity-rejected
+                        : root.signal-connected ? UiStrings.signal-connected
+                        : root.signal-reconnecting ? UiStrings.signal-reconnecting
+                        : UiStrings.signal-disconnected;
+                    color: WorkbenchStyle.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                // Mode-specific detail: LAN listener state or the IP-only hint.
                 Text {
                     min-width: 0px;
                     horizontal-stretch: 1;
                     overflow: elide;
-                    text: (root.ip-only-status == "" ? "" : root.ip-only-status + " · ") + (root.lan-mode ? (root.lan-message != "" ? LanStrings.error-message(root.lan-message) : root.lan-listener-error != "" ? (root.lan-listener-address == "" ? "" : root.lan-listener-address + " · ") + LanStrings.error-message(root.lan-listener-error) : root.lan-listening ? GalleryStrings.texts[97] : root.lan-password-pending ? GalleryStrings.texts[98] : GalleryStrings.texts[99])
-                          : root.signal-tls-error ? UiStrings.tls-error
-                          : root.signal-account-error ? UiStrings.signal-account-error
-                          : root.identity-rejected ? UiStrings.identity-rejected
-                          : root.host-presence == HostPresence.checking ? UiStrings.host-checking
-                          : root.host-presence == HostPresence.online ? UiStrings.host-online
-                          : root.host-presence == HostPresence.offline ? UiStrings.host-offline
-                          : root.signal-connected ? UiStrings.signal-connected
-                          : root.signal-reconnecting ? UiStrings.signal-reconnecting
-                          : UiStrings.signal-disconnected);
+                    text: (root.ip-only-status == "" ? "" : root.ip-only-status) + (root.lan-mode ? (root.lan-message != "" ? LanStrings.error-message(root.lan-message) : root.lan-listener-error != "" ? (root.lan-listener-address == "" ? "" : root.lan-listener-address + " 路 ") + LanStrings.error-message(root.lan-listener-error) : root.lan-listening ? GalleryStrings.texts[97] : root.lan-password-pending ? GalleryStrings.texts[98] : GalleryStrings.texts[99]) : "");
                     color: WorkbenchStyle.muted;
                     font-size: 11px;
                     vertical-alignment: center;
@@ -2440,7 +2474,7 @@ export component MainWindow inherits Window {
                     horizontal-stretch: 0;
                     font-size: 11px; color: WorkbenchStyle.muted; vertical-alignment: center;
                 }
-                if !root.lan-mode && !status-bar.online: WorkbenchButton {
+                if !root.lan-mode && !status-bar.signal-ok: WorkbenchButton {
                     width: max(64px, reconnect-label-metrics.preferred-width + 22px);
                     height: 22px;
                     text: UiStrings.signal-reconnect;
