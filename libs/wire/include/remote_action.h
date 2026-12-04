@@ -15,6 +15,7 @@
 #include <remote_cursor_shape.h>
 #include <video_frame_rates.h>
 #include <display_resolution.h>
+#include <display_scale.h>
 
 namespace crossdesk {
 
@@ -40,6 +41,8 @@ enum ControlType {
   touch_frame = 17,
   microphone_request = 18,
   microphone_status = 19,
+  display_scale = 20,
+  display_scale_status = 21,
 };
 
 enum class MicrophoneState { off, ready, busy, unavailable };
@@ -219,7 +222,18 @@ struct VideoSettings {
   int preference;  // 0: frame rate, 1: quality, 2: balanced
   uint32_t request_id;
   bool accepted;  // Only meaningful in video_settings_status.
+  // Custom bitrate in kbps; 0 keeps the preset's own policy. The encoder
+  // quality preset still applies; the value clamps the encoder target.
+  int bitrate_kbps;
 };
+
+inline constexpr int kMinVideoBitrateKbps = 1000;    // 1 Mbps
+inline constexpr int kMaxVideoBitrateKbps = 500000;  // 500 Mbps
+
+// Ascending Mbps choices offered by the "custom" quality option. UI and
+// controller code index this array in lockstep.
+inline constexpr int kVideoBitrateOptionsMbps[] = {
+    1, 2, 3, 5, 8, 10, 15, 20, 30, 50, 80, 100, 150, 200, 300, 500};
 
 struct VideoCodecStatus {
   char encoder[128];
@@ -228,7 +242,10 @@ struct VideoCodecStatus {
 inline bool ValidVideoSettings(const VideoSettings& settings) {
   return settings.quality >= 0 && settings.quality <= 2 &&
          IsVideoFrameRate(settings.frame_rate) &&
-         settings.preference >= 0 && settings.preference <= 2;
+         settings.preference >= 0 && settings.preference <= 2 &&
+         (settings.bitrate_kbps == 0 ||
+          (settings.bitrate_kbps >= kMinVideoBitrateKbps &&
+           settings.bitrate_kbps <= kMaxVideoBitrateKbps));
 }
 
 inline constexpr std::size_t kMaxTextInputBytes = 16 * 1024;
@@ -263,6 +280,8 @@ struct RemoteAction {
   // Optional host information extension, also returned with resolution status.
   std::vector<DisplayResolutionInfo> display_resolutions;
   DisplayResolutionChange resolution_change;
+  // Host display scale request or status echo.
+  DisplayScaleChange scale_change;
   // Controller preferences sent with its initial host information.
   std::vector<DisplayResolutionPreference> preferred_display_resolutions;
 

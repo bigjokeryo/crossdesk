@@ -230,6 +230,18 @@ struct RemoteSession {
   std::vector<DisplayInfo> display_info_list_;
   std::mutex display_resolution_mutex_;
   DisplayResolutionState display_resolution_;
+  // Host display scale (DPI) negotiation. percent is the last value the host
+  // confirmed (0 until the initial percent=0 query answers). pending mirrors
+  // the in-flight request; failed shows the rejection feedback.
+  struct DisplayScaleState {
+    uint32_t request_id = 0;
+    int percent = 0;
+    bool pending = false;
+    bool failed = false;
+    bool queried = false;
+  };
+  std::mutex display_scale_mutex_;
+  DisplayScaleState display_scale_;
   // Cursor snapshots arrive on the transport callback thread and are applied
   // by the Slint UI thread. Keep the snapshot atomic as a unit so visibility
   // and shape cannot briefly come from different protocol messages.

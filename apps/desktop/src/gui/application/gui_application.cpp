@@ -1689,6 +1689,13 @@ void GuiApplication::InitializeUi() {
             slint::PhysicalPosition(slint::Point<int32_t>{
                 int(saved.at("connection_x").get<float>() * scale),
                 int(saved.at("connection_y").get<float>() * scale)});
+      if (saved.contains("connection_width"))
+        ui_->connection_window.connection_size = slint::LogicalSize(
+            slint::Size<float>{
+                std::clamp(saved.at("connection_width").get<float>(),
+                           ui_->main->get_minimum_window_width(), 7680.0f),
+                std::clamp(saved.at("connection_height").get<float>(),
+                           ui_->main->get_minimum_window_height(), 4320.0f)});
       const float tile_width = saved.value("tile_width", 216.0f);
       if (std::isfinite(tile_width))
         // The rendered grid constrains the restored width to available space.
@@ -2756,7 +2763,7 @@ void GuiApplication::BindStreamCallbacks(StreamView& view) {
     SetStreamKeyboardFocus(view, true);
   });
   stream->on_change_video_settings([&view](int quality, int frame_rate_index,
-                                          int preference) {
+                                          int preference, int bitrate_index) {
     const auto& props = view.session;
     if (!props->peer_ ||
         props->connection_status_.load() != MiniRtcConnectionStatus::MiniRtcConnectionConnected)
@@ -2764,7 +2771,17 @@ void GuiApplication::BindStreamCallbacks(StreamView& view) {
     RemoteAction action{};
     action.type = ControlType::video_settings;
     if (frame_rate_index < 0 || frame_rate_index >= int(kVideoFrameRates.size())) return;
-    action.vs = {quality, kVideoFrameRates[frame_rate_index], preference};
+    // Quality index 3 is the "custom" preset: it rides on the high preset and
+    // clamps the encoder target with the selected bitrate.
+    const bool custom_bitrate = quality == 3;
+    action.vs = {custom_bitrate ? 2 : quality, kVideoFrameRates[frame_rate_index],
+                 preference};
+    if (custom_bitrate) {
+      if (bitrate_index < 0 ||
+          bitrate_index >= int(std::size(kVideoBitrateOptionsMbps)))
+        return;
+      action.vs.bitrate_kbps = kVideoBitrateOptionsMbps[bitrate_index] * 1000;
+    }
     if (!ValidVideoSettings(action.vs) ||
         (action.vs.frame_rate > 60 && !props->high_frame_rate_supported_))
       return;
@@ -2818,6 +2835,36 @@ void GuiApplication::BindStreamCallbacks(StreamView& view) {
         props->display_resolution_.pending = false;
         props->display_resolution_.failed = true;
       }
+    }
+  });
+  stream->on_change_display_scale([this, &view](int index) {
+    const auto& props = view.session;
+    if (!props->peer_ || props->closing_ || index < 0 ||
+        props->connection_status_.load() !=
+            MiniRtcConnectionStatus::MiniRtcConnectionConnected)
+      return;
+    const int percent =
+        kMinDisplayScalePercent + index * kDisplayScaleStepPercent;
+    if (percent < kMinDisplayScalePercent || percent > kMaxDisplayScalePercent)
+      return;
+    RemoteAction action{};
+    action.type = ControlType::display_scale;
+    {
+      std::lock_guard lock(props->display_scale_mutex_);
+      auto& state = props->display_scale_;
+      state.request_id += 1;
+      action.scale_change = {percent, state.request_id, false};
+      // Optimistic UI: the status reply corrects rejected changes.
+      state.percent = percent;
+      state.pending = true;
+      state.failed = false;
+    }
+    const auto message = action.to_json();
+    if (MiniRtcSendReliableDataFrame(props->peer_, message.data(), message.size(),
+                                     props->control_data_label_.c_str()) != 0) {
+      std::lock_guard lock(props->display_scale_mutex_);
+      props->display_scale_.pending = false;
+      props->display_scale_.failed = true;
     }
   });
   stream->on_toggle_audio([this, &view] {
@@ -4649,7 +4696,19 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
         props->video_settings_failed_
             ? localization::video_settings_failed[localization_language_index_] : ""));
     view.confirmed_frame_rate = props->confirmed_frame_rate_.Get();
-    stream->set_video_quality_index(props->video_settings_.quality);
+    int video_quality_index = props->video_settings_.quality;
+    int video_bitrate_index = -1;
+    if (props->video_settings_.bitrate_kbps > 0) {
+      // A custom bitrate renders as the "custom" quality preset.
+      video_quality_index = 3;
+      const int mbps = props->video_settings_.bitrate_kbps / 1000;
+      const auto begin = std::begin(kVideoBitrateOptionsMbps);
+      const auto end = std::end(kVideoBitrateOptionsMbps);
+      const auto found = std::find(begin, end, mbps);
+      if (found != end) video_bitrate_index = int(found - begin);
+    }
+    stream->set_video_quality_index(video_quality_index);
+    stream->set_video_bitrate_index(video_bitrate_index);
     stream->set_high_frame_rate_supported(props->high_frame_rate_supported_);
     stream->set_frame_rate_index(int(std::find(kVideoFrameRates.begin(), kVideoFrameRates.end(),
         props->video_settings_.frame_rate) - kVideoFrameRates.begin()));
@@ -4694,6 +4753,43 @@ void GuiApplication::SyncStreamWindow(StreamView& view) {
     stream->set_remote_resolution_enabled(visible && !state.pending);
     stream->set_remote_resolution_index(selected);
     stream->set_remote_resolution_feedback(UiText(
+        state.failed ? localization::video_settings_failed[localization_language_index_] : ""));
+  }
+  {
+    std::lock_guard lock(props->display_scale_mutex_);
+    auto& state = props->display_scale_;
+    // Ask the host for its current scale once per session; the status reply
+    // seeds the menu selection.
+    if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected &&
+        props->peer_ && !props->closing_ && !state.queried) {
+      state.queried = true;
+      state.request_id += 1;
+      state.pending = true;
+      state.failed = false;
+      RemoteAction action{};
+      action.type = ControlType::display_scale;
+      action.scale_change = {0, state.request_id, false};
+      const auto message = action.to_json();
+      if (MiniRtcSendReliableDataFrame(props->peer_, message.data(), message.size(),
+                                       props->control_data_label_.c_str()) != 0) {
+        state.pending = false;
+        state.failed = true;
+      }
+    }
+    int scale_index = -1;
+    if (state.percent >= kMinDisplayScalePercent &&
+        state.percent <= kMaxDisplayScalePercent) {
+      const int offset = state.percent - kMinDisplayScalePercent;
+      if (offset % kDisplayScaleStepPercent == 0)
+        scale_index = offset / kDisplayScaleStepPercent;
+    }
+    stream->set_display_scale_visible(
+        status == MiniRtcConnectionStatus::MiniRtcConnectionConnected);
+    stream->set_display_scale_enabled(
+        status == MiniRtcConnectionStatus::MiniRtcConnectionConnected &&
+        !state.pending);
+    stream->set_display_scale_index(scale_index);
+    stream->set_display_scale_feedback(UiText(
         state.failed ? localization::video_settings_failed[localization_language_index_] : ""));
   }
 
@@ -6711,6 +6807,12 @@ void GuiApplication::SaveGalleryWindowState() {
           ui_->connection_window.connection_position->x / connection_scale;
       state["connection_y"] =
           ui_->connection_window.connection_position->y / connection_scale;
+    }
+    if (ui_->connection_window.connection_size) {
+      state["connection_width"] =
+          int(std::lround(ui_->connection_window.connection_size->width));
+      state["connection_height"] =
+          int(std::lround(ui_->connection_window.connection_size->height));
     }
     const auto text = state.dump();
     if (text != ui_->saved_window_signature &&

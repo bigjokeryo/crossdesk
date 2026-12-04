@@ -21,6 +21,7 @@
 #include "device_controller.h"
 #include "file_transfer.h"
 #include "localization.h"
+#include "display_scale_runtime.h"
 #include "filesystem_utf8.h"
 #include "platform.h"
 #include "rd_log.h"
@@ -348,6 +349,10 @@ void PeerEventHandler::OnReceiveDataBuffer(
         props->confirmed_frame_rate_.SetEncoderRate(remote_action.vs.frame_rate);
       }
       if (remote_action.vs.request_id != props->video_settings_.request_id) return;
+      // A legacy host echoes no custom bitrate; keep what this side asked for
+      // so the controller UI does not snap back to a preset.
+      if (remote_action.vs.bitrate_kbps == 0 && props->video_settings_.bitrate_kbps > 0)
+        remote_action.vs.bitrate_kbps = props->video_settings_.bitrate_kbps;
       props->video_settings_pending_ = false;
       props->video_settings_failed_ = !remote_action.vs.accepted;
       if (remote_action.vs.accepted) {
@@ -375,18 +380,64 @@ void PeerEventHandler::OnReceiveDataBuffer(
             bound_peer, wire_id.data(), wire_id.size(),
             static_cast<MiniRtcVideoQuality>(settings.quality), settings.frame_rate,
             static_cast<MiniRtcVideoDegradationPreference>(settings.preference)) == 0;
+    // A custom bitrate clamps the encoder target on top of the preset.
+    if (remote_action.vs.accepted && settings.bitrate_kbps > 0)
+      remote_action.vs.accepted = MiniRtcUpdateVideoBitrateLimit(
+          bound_peer, wire_id.data(), wire_id.size(),
+          settings.bitrate_kbps * 1000) == 0;
     if (remote_action.vs.accepted)
       runtime->preview_subscriptions_.SetVideoFrameRate(remote_id, settings.frame_rate);
     LOG_INFO(
         "Video settings: source={} request={} quality={} fps={} preference={} "
-        "accepted={}",
+        "bitrate_kbps={} accepted={}",
         source_id, settings.request_id, settings.quality, settings.frame_rate,
-        settings.preference, remote_action.vs.accepted);
+        settings.preference, settings.bitrate_kbps, remote_action.vs.accepted);
     remote_action.type = ControlType::video_settings_status;
     const auto message = remote_action.to_json();
     PeerSendReliableDataFrameToPeer(bound_peer, message.data(), message.size(),
                                 runtime->control_data_label_.c_str(),
                                 wire_id.data(), wire_id.size());
+    return;
+  }
+  if (remote_action.type == ControlType::display_scale) {
+    // Host side: a controller asks to change (or, with percent=0, just reads)
+    // the system display scale. Replies on the same reliable control stream.
+    if ((source_id == runtime->control_data_label_ || source_id == kWebControlStream) &&
+        runtime->IsAuthorizedController(remote_id)) {
+      const auto& change = remote_action.scale_change;
+      const int current = GetHostDisplayScalePercent();
+      int applied = current;
+      bool accepted = true;
+      if (change.percent != 0) {
+        accepted = SetHostDisplayScalePercent(change.percent);
+        applied = accepted ? change.percent : current;
+      }
+      LOG_INFO("Display scale: source={} request={} requested={} percent={} "
+               "accepted={}",
+               source_id, change.request_id, change.percent, applied, accepted);
+      RemoteAction reply{};
+      reply.type = ControlType::display_scale_status;
+      reply.scale_change = {applied, change.request_id, accepted};
+      const auto message = reply.to_json();
+      PeerSendReliableDataFrameToPeer(bound_peer, message.data(), message.size(),
+                                  runtime->control_data_label_.c_str(),
+                                  wire_id.data(), wire_id.size());
+    }
+    return;
+  }
+  if (remote_action.type == ControlType::display_scale_status) {
+    if (auto props = runtime->FindRemoteSession(remote_id);
+        props && source_id == props->control_data_label_ && !props->closing_ &&
+        props->connection_status_ == MiniRtcConnectionStatus::MiniRtcConnectionConnected) {
+      std::lock_guard lock(props->display_scale_mutex_);
+      auto& state = props->display_scale_;
+      if (state.pending && remote_action.scale_change.request_id == state.request_id) {
+        state.pending = false;
+        state.failed = !remote_action.scale_change.accepted;
+        if (remote_action.scale_change.percent > 0)
+          state.percent = remote_action.scale_change.percent;
+      }
+    }
     return;
   }
   if (remote_action.type == ControlType::privacy_status) {

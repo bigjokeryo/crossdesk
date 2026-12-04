@@ -480,9 +480,12 @@ export component MainWindow inherits Window {
     preferred-width: root.minimum-window-width;
     preferred-height: root.minimum-window-height;
     min-width: root.minimum-window-width;
-    max-width: root.gallery-mode ? 16384px : root.minimum-window-width;
+    // Both view modes are user-resizable; the dashboard layout adapts and the
+    // recent-connections area grows with the extra height (never below the
+    // original fixed footprint above).
+    max-width: 16384px;
     min-height: root.minimum-window-height;
-    max-height: root.gallery-mode ? 16384px : root.minimum-window-height;
+    max-height: 16384px;
     no-frame: root.custom-titlebar;
     background: root.wayland-titlebar ? transparent : white;
     default-font-size: ImGuiFontStyle.base;
@@ -822,7 +825,10 @@ export component MainWindow inherits Window {
         root.recent-tooltip-id = "";
         recent-scroll.viewport-x = 0px;
     }
-    out property <length> recent-preview-width: max(1px, (recent-scroll.width - 24px) / 3);
+    // Cards keep a 216px minimum; at the original footprint this still yields
+    // three columns, and a wider window gains columns instead of stretching.
+    out property <length> recent-preview-width: max(1px, (recent-scroll.width - 24px)
+        / max(3, Math.floor((recent-scroll.width - 24px) / 216px)));
     out property <length> recent-preview-height: 80px;
     in property <[string]> recent-groups: [GalleryStrings.texts[57], GalleryStrings.texts[31]];
     in-out property <int> recent-group-index: 0;
@@ -2017,7 +2023,10 @@ export component MainWindow inherits Window {
                 x: 20px;
                 y: 36px;
                 width: parent.width - 40px;
-                height: 142px;
+                // 142px is the footprint at the original fixed window size;
+                // extra height from resizing lands here, minus the 28px status
+                // bar and the 6px gap that footprint kept.
+                height: max(142px, parent.height - 330px);
                 // A light flat surface groups the cards and their scrollbar.
                 background: root.recent-connections.length > 0 ? #f5f7fb : transparent;
                 outline-enabled: root.recent-connections.length > 0;

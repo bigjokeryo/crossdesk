@@ -63,7 +63,7 @@ bool VerifyStreamPopups(RenderTestPlatform& platform) {
   std::string shortcut;
   stream->on_send_shortcut([&](slint::SharedString text) { shortcut = text; });
   int video_changes = 0;
-  stream->on_change_video_settings([&](int quality, int rate, int policy) {
+  stream->on_change_video_settings([&](int quality, int rate, int policy, int) {
     stream->set_video_quality_index(quality);
     stream->set_frame_rate_index(rate);
     stream->set_adaptation_policy_index(policy);

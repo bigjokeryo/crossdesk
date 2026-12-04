@@ -318,6 +318,15 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
         object["display_resolutions"] = DisplayResolutionsJson(action.display_resolutions);
       break;
     }
+    case ControlType::display_scale:
+    case ControlType::display_scale_status:
+      if (!ValidDisplayScalePercent(action.scale_change.percent) ||
+          action.scale_change.request_id == 0)
+        return {};
+      object["display_scale"] = {{"percent", action.scale_change.percent},
+                                 {"request_id", action.scale_change.request_id},
+                                 {"accepted", action.scale_change.accepted}};
+      break;
     case ControlType::video_settings:
     case ControlType::video_settings_status:
       if (!ValidVideoSettings(action.vs)) return {};
@@ -325,7 +334,8 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
                                   {"frame_rate", action.vs.frame_rate},
                                   {"preference", action.vs.preference},
                                   {"request_id", action.vs.request_id},
-                                  {"accepted", action.vs.accepted}};
+                                  {"accepted", action.vs.accepted},
+                                  {"bitrate_kbps", action.vs.bitrate_kbps}};
       break;
     case ControlType::audio_capture:
       object["audio_capture"] = action.a;
@@ -414,6 +424,7 @@ bool RemoteAction::FromJson(const std::string& json_string,
     const json object = json::parse(json_string);
     output.display_resolutions.clear();
     output.preferred_display_resolutions.clear();
+    output.scale_change = {};
     output.type = static_cast<ControlType>(object.at("type").get<int>());
     switch (output.type) {
       case ControlType::display_resolution:
@@ -431,6 +442,24 @@ bool RemoteAction::FromJson(const std::string& json_string,
           if (!ReadDisplayResolutions(object.at("display_resolutions"),
                                        output.display_resolutions)) return false;
         }
+        break;
+      }
+      case ControlType::display_scale:
+      case ControlType::display_scale_status: {
+        const auto& value = object.at("display_scale");
+        int64_t request_id = 0;
+        if (!value.is_object() ||
+            !ReadInteger(value, "request_id", 1, UINT32_MAX, request_id))
+          return false;
+        const auto& percent = value.at("percent");
+        if (!percent.is_number_integer()) return false;
+        const auto percent_value = percent.get<int64_t>();
+        if (percent_value < 0 || percent_value > kMaxDisplayScalePercent ||
+            (percent_value != 0 && percent_value < kMinDisplayScalePercent))
+          return false;
+        output.scale_change.percent = int(percent_value);
+        output.scale_change.request_id = uint32_t(request_id);
+        output.scale_change.accepted = value.value("accepted", false);
         break;
       }
       case ControlType::touch_frame: {
@@ -575,6 +604,16 @@ bool RemoteAction::FromJson(const std::string& json_string,
           return false;
         output.vs.request_id = request_id.get<uint32_t>();
         output.vs.accepted = settings.value("accepted", false);
+        // Optional: legacy peers never send a custom bitrate.
+        const auto& bitrate = settings.value("bitrate_kbps", json{});
+        if (bitrate.is_null()) {
+          output.vs.bitrate_kbps = 0;
+        } else {
+          if (!bitrate.is_number_integer() || bitrate.get<int64_t>() < 0 ||
+              bitrate.get<int64_t>() > kMaxVideoBitrateKbps)
+            return false;
+          output.vs.bitrate_kbps = bitrate.get<int>();
+        }
         break;
       }
       case ControlType::audio_capture:

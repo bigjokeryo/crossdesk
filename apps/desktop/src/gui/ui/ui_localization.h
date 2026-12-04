@@ -332,6 +332,10 @@ inline int ApplyStreamWindowStrings(
   strings.set_quality_medium(
       Text(localization::video_quality_medium[language]));
   strings.set_quality_high(Text(localization::video_quality_high[language]));
+  strings.set_quality_custom(
+      Text(localization::video_quality_custom[language]));
+  strings.set_video_bitrate(Text(localization::video_bitrate[language]));
+  strings.set_display_scale(Text(localization::display_scale[language]));
   strings.set_priority_frame_rate(
       Text(localization::video_priority_frame_rate[language]));
   strings.set_priority_quality(

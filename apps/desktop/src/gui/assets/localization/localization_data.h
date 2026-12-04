@@ -335,6 +335,9 @@ inline constexpr TranslationRow kTranslationRows[] = {
   {"画面接收中...", {"画面接收中...", "Receiving screen...", "Получение изображения...", "畫面接收中...", "受信画面…", "수신화면...", "Empfangsbildschirm...", "Écran de réception...", "Pantalla de recepción...", "Recebendo tela...", "Ekran görüntüsü alınıyor…", "מקבל את המסך..."}},
   {"画面设置", {"画面设置", "Video settings", "Настройки видео", "畫面設定", "ビデオ設定", "영상 설정", "Videoeinstellungen", "Paramètres vidéo", "Configuración de vídeo", "Configurações de vídeo", "Görüntü ayarları", "הגדרות וידאו"}},
   {"画面质量", {"画面质量", "Video Quality", "Качество видео", "畫面質量", "ビデオ品質", "비디오 품질", "Videoqualität", "Qualité vidéo", "Calidad de vídeo", "Qualidade de vídeo", "Görüntü kalitesi", "איכות וידאו"}},
+  {"自定义", {"自定义", "Custom", "Своё", "自訂", "カスタム", "사용자 지정", "Benutzerdefiniert", "Personnalisé", "Personalizado", "Personalizado", "Özel", "מותאם אישית"}},
+  {"码率", {"码率", "Bitrate", "Битрейт", "位元率", "ビットレート", "비트레이트", "Bitrate", "Débit", "Tasa de bits", "Taxa de bits", "Bit hızı", "קצב סיביות"}},
+  {"缩放比例", {"缩放比例", "Display Scale", "Масштаб экрана", "縮放比例", "表示スケール", "화면 배율", "Anzeigeskalierung", "Échelle de l'affichage", "Escala de pantalla", "Escala de exibição", "Ekran ölçeği", "התאמת תצוגה"}},
   {"画面采集帧率", {"画面采集帧率", "Video Capture Frame Rate", "Частота захвата видео", "畫面採集幀率", "ビデオキャプチャフレームレート", "비디오 캡처 프레임 속도", "Bildrate der Videoaufnahme", "Fréquence d'images de capture vidéo", "Velocidad de fotogramas de captura de vídeo", "Taxa de quadros de captura de vídeo", "Ekran yakalama kare hızı", "קצב פריימים ללכידת וידאו"}},
   {"界面", {"界面", "Interface", "Интерфейс", "介面", "インターフェース", "인터페이스", "Oberfläche", "Interfaces", "Interfaz", "Interface", "Arayüz", "ממשק"}},
   {"登录桌面时自启", {"登录桌面时自启", "Start at desktop login", "Запуск при входе в систему", "登入桌面時自啟", "デスクトップログインで起動", "데스크톱 로그인에서 시작", "Beginnen Sie mit der Desktop-Anmeldung", "Démarrer lors de la connexion au bureau", "Iniciar sesión en el escritorio", "Comece no login da área de trabalho", "Masaüstünde oturum açıldığında başlat", "הפעלה בכניסה למחשב"}},
@@ -837,6 +840,9 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"video_quality_high", "高"},
   {"video_quality_medium", "中"},
   {"video_quality_low", "低"},
+  {"video_quality_custom", "自定义"},
+  {"video_bitrate", "码率"},
+  {"display_scale", "缩放比例"},
   {"video_encode_format", "视频编码格式"},
   {"av1", "AV1"},
   {"codec_auto", "H.264 / H.265（优先 H.265）"},
@@ -1463,6 +1469,9 @@ inline constexpr const char* kSlintLiterals[] = {
   X(video_quality_high) \
   X(video_quality_medium) \
   X(video_quality_low) \
+  X(video_quality_custom) \
+  X(video_bitrate) \
+  X(display_scale) \
   X(video_encode_format) \
   X(av1) \
   X(codec_auto) \
