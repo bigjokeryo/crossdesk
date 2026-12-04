@@ -614,6 +614,17 @@ void ScreenCapturerDxgi::CaptureLoop() {
                 : static_cast<double>(map_miss_count_) * 100.0 /
                       static_cast<double>(map_attempt_count_),
             driver_cpu_requests_);
+        const bool gate_skipped =
+            gpu_gate_skips_[0] != 0 || gpu_gate_skips_[1] != 0 ||
+            gpu_gate_skips_[2] != 0 || gpu_gate_skips_[3] != 0 ||
+            gpu_gate_skips_[4] != 0 || gpu_gate_skips_[5] != 0;
+        if (gate_skipped) {
+          LOG_INFO(
+              "DXGI gpu-cursor gate: skips[disabled={} no_gpu_frames={} "
+              "unsupported={} intel_demand={} plan_failed={} bitmap_failed={}]",
+              gpu_gate_skips_[0], gpu_gate_skips_[1], gpu_gate_skips_[2],
+              gpu_gate_skips_[3], gpu_gate_skips_[4], gpu_gate_skips_[5]);
+        }
       }
       gpu_path_frames_ = 0;
       cpu_path_frames_ = 0;
@@ -625,6 +636,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
       map_attempt_count_ = 0;
       map_miss_count_ = 0;
       driver_cpu_requests_ = 0;
+      for (auto& gate_skip : gpu_gate_skips_) gate_skip = 0;
     }
     if (frame) {
       callback_(nullptr, frame->width * frame->height * 3 / 2, frame->width,
@@ -872,10 +884,24 @@ void ScreenCapturerDxgi::CaptureLoop() {
       cached_gpu.Reset();
       CursorCompositePlan plan{};
       CursorBitmap bitmap;
+      const bool intel_native = !intel_demand_ || intel_demand_->TryNative();
       const bool gpu_cursor =
           gpu_cursor_compositing_ && cursor.draw && gpu_frames_ &&
-          gpu_frames_->CursorCompositeAvailable() &&
-          (!intel_demand_ || intel_demand_->TryNative());
+          gpu_frames_->CursorCompositeAvailable() && intel_native;
+      if (!gpu_cursor && cursor.draw) {
+        // Account for every cursor-bearing frame that misses the zero-copy
+        // path so a silent gate never hides behind the aggregate numbers.
+        size_t reason = 0;
+        if (!gpu_cursor_compositing_)
+          reason = 0;
+        else if (!gpu_frames_)
+          reason = 1;
+        else if (!gpu_frames_->CursorCompositeAvailable())
+          reason = 2;
+        else if (intel_demand_ && !intel_native)
+          reason = 3;
+        ++gpu_gate_skips_[reason];
+      }
       if (gpu_cursor) {
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
@@ -883,10 +909,12 @@ void ScreenCapturerDxgi::CaptureLoop() {
         plan = PlanCursorComposite(display.left, display.top,
                                    static_cast<int>(desc.Width),
                                    static_cast<int>(desc.Height), cursor.info);
-        if (!plan.composite ||
-            !RenderCursorBitmap(cursor.info, plan.image_width,
-                                plan.image_height, &bitmap))
+        if (!(plan.composite &&
+              RenderCursorBitmap(cursor.info, plan.image_width,
+                                 plan.image_height, &bitmap))) {
+          ++gpu_gate_skips_[plan.composite ? 5 : 4];
           plan = {};
+        }
       }
       if (plan.composite)
         cached_gpu = gpu_frames_->Convert(texture, plan, bitmap);

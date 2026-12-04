@@ -144,6 +144,11 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   uint64_t gpu_path_frames_ = 0;
   uint64_t cpu_path_frames_ = 0;
   uint64_t driver_cpu_requests_ = 0;
+  // E1: why frames with a visible cursor miss the zero-copy GPU composite.
+  // Index 0..5: disabled / no gpu frames / composite unavailable /
+  // intel demands cpu / cursor plan failed / cursor bitmap failed. Drained
+  // with the same five second window as the capture-path stats.
+  std::array<uint64_t, 6> gpu_gate_skips_{};
   int64_t convert_us_accum_ = 0;
   uint64_t convert_samples_ = 0;
   int64_t path_stats_ms_ = 0;
