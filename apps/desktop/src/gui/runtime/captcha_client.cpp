@@ -12,6 +12,15 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <wincrypt.h>
+
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
+#endif
+
 #include "rd_log.h"
 #include "stb_image.h"
 
@@ -21,12 +30,78 @@ namespace {
 constexpr int kChallengeTimeoutSeconds = 5;
 constexpr std::size_t kMaxEncodedImageBytes = 16u * 1024u * 1024u;
 
+#ifdef _WIN32
+// OpenSSL on Windows does not pick up the system trust anchors on its own, and
+// a self-hosted server may present a public CA chain (Let's Encrypt) whose
+// intermediate the client never saw before. Chain building is therefore
+// delegated to the Windows certificate engine, the same one the browser uses
+// for the very same server: it knows every trusted root, and the chain the
+// server sent is offered as an additional store so no download is needed.
+bool WindowsTrustsPeer(SSL* ssl) {
+  if (!ssl) return false;
+  X509* leaf = SSL_get1_peer_certificate(ssl);
+  if (!leaf) return false;
+  unsigned char* leaf_der = nullptr;
+  const int leaf_length = i2d_X509(leaf, &leaf_der);
+  X509_free(leaf);
+  if (leaf_length <= 0) return false;
+  PCCERT_CONTEXT leaf_context = CertCreateCertificateContext(
+      X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, leaf_der,
+      static_cast<DWORD>(leaf_length));
+  OPENSSL_free(leaf_der);
+  if (!leaf_context) return false;
+
+  HCERTSTORE additional = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0,
+                                        CERT_STORE_CREATE_NEW_FLAG, nullptr);
+  STACK_OF(X509)* sent = SSL_get_peer_cert_chain(ssl);
+  if (additional && sent) {
+    for (int index = 0; index < sk_X509_num(sent); ++index) {
+      unsigned char* der = nullptr;
+      const int length = i2d_X509(sk_X509_value(sent, index), &der);
+      if (length <= 0) continue;
+      CertAddEncodedCertificateToStore(additional, X509_ASN_ENCODING, der,
+                                       static_cast<DWORD>(length),
+                                       CERT_STORE_ADD_NEW, nullptr);
+      OPENSSL_free(der);
+    }
+  }
+
+  CERT_CHAIN_PARA parameters{};
+  parameters.cbSize = sizeof(parameters);
+  PCCERT_CHAIN_CONTEXT chain = nullptr;
+  const BOOL built = CertGetCertificateChain(
+      nullptr, leaf_context, nullptr, additional, &parameters,
+      CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, nullptr, &chain);
+  bool trusted = false;
+  if (built) {
+    trusted = chain->TrustStatus.dwErrorStatus == CERT_TRUST_NO_ERROR;
+    if (!trusted) {
+      LOG_WARN("Captcha TLS chain was not trusted by Windows: status=0x{:x}",
+               static_cast<unsigned>(chain->TrustStatus.dwErrorStatus));
+    }
+    CertFreeCertificateChain(chain);
+  }
+  CertFreeCertificateContext(leaf_context);
+  if (additional) CertCloseStore(additional, 0);
+  return trusted;
+}
+
+httplib::SSLVerifierResponse VerifyPeer(SSL* ssl) {
+  return WindowsTrustsPeer(ssl)
+             ? httplib::SSLVerifierResponse::CertificateAccepted
+             : httplib::SSLVerifierResponse::CertificateRejected;
+}
+#endif
+
 void ConfigureClient(httplib::Client& client) {
   client.set_connection_timeout(kChallengeTimeoutSeconds);
   client.set_read_timeout(kChallengeTimeoutSeconds);
   client.set_write_timeout(kChallengeTimeoutSeconds);
   client.set_max_timeout(15000);
   client.set_follow_location(false);
+#ifdef _WIN32
+  client.set_server_certificate_verifier(VerifyPeer);
+#endif
 }
 
 #if defined(CPPHTTPLIB_OPENSSL_SUPPORT) && defined(__linux__)
