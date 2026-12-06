@@ -226,7 +226,7 @@
     <string name="text_02e9ba6fda719e2e" formatted="false">"Касание"</string>
     <string name="text_8527c8c6d1ccc1ca" formatted="false">"Абсолютная мышь"</string>
     <string name="text_872428a7210d5e0c" formatted="false">"Сеть"</string>
-    <string name="text_4eafa9e925b30bcd" formatted="false">"Пользовательский"</string>
+    <string name="text_4eafa9e925b30bcd" formatted="false">"Своё"</string>
     <string name="text_dffd0c12b8f27247" formatted="false">"Виртуальная мышь"</string>
     <string name="text_537f1d58c460e682" formatted="false">"Перетащить виртуальную мышь"</string>
     <string name="text_62c199f37bf95869" formatted="false">"Приватный экран отключён локальным сочетанием клавиш. Заблокируйте его снова, чтобы восстановить защиту и запретить локальную разблокировку."</string>
@@ -343,7 +343,7 @@
     <string name="text_a7fe8e2685849c31" formatted="false">"Переключить окно"</string>
     <string name="text_410a8e8a6bf253ac" formatted="false">"Вырезать"</string>
     <string name="text_6309cd49db59d165" formatted="false">"Сочетание клавиш"</string>
-    <string name="text_d44e9b3d3b31d37b" formatted="false">"Название"</string>
+    <string name="text_d44e9b3d3b31d37b" formatted="false">"Имя"</string>
     <string name="text_6789dd11afc7c4c5" formatted="false">"Переместить вверх"</string>
     <string name="text_352c003784b1c89e" formatted="false">"Закрепить над клавиатурой"</string>
     <string name="text_63d90d977348ab1f" formatted="false">"Копировать"</string>

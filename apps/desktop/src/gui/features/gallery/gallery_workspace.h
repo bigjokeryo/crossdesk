@@ -37,6 +37,9 @@ struct Workspace {
   std::vector<Member> members;
   std::vector<std::string> groups;
   std::set<std::string> selected;
+  // Deliberately removed address book devices. The wall mirrors every account
+  // member, so removing one must stick locally until the user adds it back.
+  std::set<std::string> hidden_contacts;
   int page = 0;
   int capacity = 6;
   StreamSettings stream_settings;
@@ -84,6 +87,7 @@ struct Workspace {
   bool Add(const std::string &id, const std::string &group = {}) {
     if (!ValidId(id) && !lan_endpoints.contains(id))
       return false;
+    hidden_contacts.erase(id);
     const bool joined = wall_ids_.insert(id).second;
     // A device grouped earlier in history joins at the end when explicitly
     // added, while retaining its existing group assignments.
@@ -409,11 +413,20 @@ struct Workspace {
             loaded.device_order_.push_back(id);
         }
       }
+      if (doc.contains("hidden_contacts") &&
+          doc["hidden_contacts"].is_array()) {
+        for (const auto &value : doc["hidden_contacts"]) {
+          if (!value.is_string()) continue;
+          const auto id = value.get<std::string>();
+          if (ValidMemberId(id)) loaded.hidden_contacts.insert(id);
+        }
+      }
       members = std::move(loaded.members);
       groups = std::move(loaded.groups);
       lan_endpoints = std::move(loaded.lan_endpoints);
       wall_ids_ = std::move(loaded.wall_ids_);
       device_order_ = std::move(loaded.device_order_);
+      hidden_contacts = std::move(loaded.hidden_contacts);
       stream_settings = loaded.stream_settings;
       return true;
     } catch (...) {
@@ -426,6 +439,7 @@ struct Workspace {
                          {"members", nlohmann::json::array()},
                          {"wall_ids", wall_ids_},
                          {"device_order", device_order_},
+                         {"hidden_contacts", hidden_contacts},
                          {"stream_settings", stream_settings.ToJson()}};
       for (const auto &[id, endpoint] : lan_endpoints)
         if (Contains(id)) doc["lan_endpoints"].push_back(endpoint);

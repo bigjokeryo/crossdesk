@@ -79,8 +79,21 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
     phase_ = Phase::AwaitingChallenge;
     return output(request_);
   }
-  if (phase_ == Phase::Idle) return 0;
+  // A contacts_sync answer can arrive at any time after the login completed:
+  // it is not part of the login state machine, so it is handled before the
+  // pending-login guard.
   const auto type = message.value("type", "");
+  if (type == "contacts_sync") {
+    if (message.contains("account_contacts") &&
+        message["account_contacts"].is_array()) {
+      std::lock_guard<std::mutex> lock(account_mutex_);
+      ApplyContactsLocked(message["account_contacts"]);
+      LOG_INFO("Account contacts synchronized: {} entries",
+               static_cast<int>(account_contacts_.size()));
+    }
+    return 0;
+  }
+  if (phase_ == Phase::Idle) return 0;
   if (type == "login_challenge") {
     if (!identity || phase_ != Phase::AwaitingChallenge || message.at("device_key_version") != 1 ||
         message.at("user_id") != request_.at("user_id")) return -1;
@@ -145,6 +158,15 @@ int DeviceLogin::Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json
         account_devices_.clear();
         LOG_WARN("Signal account gate rejected this device: {} (set the account and password in the self-hosted settings and restart)",
                  account_error_);
+      }
+      // The address book replaces the legacy account_devices list as the
+      // source of the wall's devices. A server without accounts omits it.
+      if (message.contains("account_contacts") &&
+          message["account_contacts"].is_array()) {
+        std::lock_guard<std::mutex> lock(account_mutex_);
+        ApplyContactsLocked(message["account_contacts"]);
+        LOG_INFO("Login reply carried {} account contacts",
+                 static_cast<int>(account_contacts_.size()));
       }
     }
     if (status == "fail" &&
@@ -268,5 +290,41 @@ std::string DeviceLogin::AccountError() const {
 std::vector<std::string> DeviceLogin::AccountDevices() const {
   std::lock_guard<std::mutex> lock(account_mutex_);
   return account_devices_;
+}
+
+std::vector<DeviceLogin::AccountContact> DeviceLogin::AccountContacts() const {
+  std::lock_guard<std::mutex> lock(account_mutex_);
+  return account_contacts_;
+}
+
+std::uint64_t DeviceLogin::ContactsRevision() const {
+  std::lock_guard<std::mutex> lock(account_mutex_);
+  return contacts_revision_;
+}
+
+std::string DeviceLogin::AccountName() const {
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  return server_account_;
+}
+
+void DeviceLogin::ApplyContactsLocked(const nlohmann::json& contacts) {
+  std::vector<AccountContact> parsed;
+  for (const auto& entry : contacts) {
+    if (!entry.is_object()) continue;
+    AccountContact contact;
+    contact.device_id = entry.value("device_id", std::string{});
+    if (contact.device_id.empty() || contact.device_id.size() > 128 ||
+        contact.device_id.find('\0') != std::string::npos)
+      continue;
+    contact.relation = entry.value("relation", std::string{});
+    contact.online = entry.value("online", false);
+    contact.last_connected_at =
+        entry.value("last_connected_at", std::int64_t{0});
+    contact.alias = entry.value("alias", std::string{});
+    contact.group = entry.value("group", std::string{});
+    parsed.push_back(std::move(contact));
+  }
+  account_contacts_ = std::move(parsed);
+  ++contacts_revision_;
 }
 }  // namespace crossdesk

@@ -13,6 +13,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "runtime/account_contacts_cache.h"
+#include "runtime/address_book_naming.h"
+#include "runtime/connection_auth_state.h"
 #include "runtime/device_login.h"
 #include "runtime/device_login_ticket_store.h"
 #include "runtime/trusted_devices.h"
@@ -231,6 +234,142 @@ int main() {
       Check(result == -1, "non-interactive login fails");
       Check(!login.Captcha().required, "non-interactive login hides the puzzle");
     }
+
+    // 8. The login reply of a self-hosted account carries its address book, and
+    //    the account name sent in the login JSON is exposed to the UI.
+    {
+      DeviceLogin login;
+      login.SetInteractive(true);
+      login.SetLoginTicketStore(&store);
+      login.SetServerAccount("joker", "secret");
+      Check(login.AccountName() == "joker", "account name from settings");
+      Exchange(login, identity, kPrepare, PrepareLoginMessage());
+      Exchange(login, identity, kIncoming, LoginChallenage());
+      nlohmann::json success = LoginSuccess("", now + 86400);
+      success["account_verified"] = true;
+      success["account_devices"] = nlohmann::json::array({"AB12CD34E"});
+      success["account_contacts"] = nlohmann::json::array(
+          {{{"device_id", "111111111"}, {"relation", "member"},
+            {"online", true}, {"last_connected_at", 1700000000},
+            {"alias", "Office"}, {"group", "Work"}},
+           {{"device_id", "222222222"}, {"relation", "visited"},
+            {"online", false}, {"last_connected_at", 1700000100},
+            {"alias", ""}, {"group", ""}}});
+      Exchange(login, identity, kIncoming, success);
+      const auto contacts = login.AccountContacts();
+      Check(contacts.size() == 2, "login reply parsed two contacts");
+      if (contacts.size() == 2) {
+        Check(contacts[0].device_id == "111111111", "member device id");
+        Check(contacts[0].relation == "member", "member relation");
+        Check(contacts[0].online, "member online flag");
+        Check(contacts[0].last_connected_at == 1700000000,
+              "member last connected");
+        Check(contacts[0].alias == "Office", "member alias");
+        Check(contacts[0].group == "Work", "member group");
+        Check(contacts[1].relation == "visited", "visited relation");
+        Check(!contacts[1].online, "visited offline flag");
+      }
+      Check(login.ContactsRevision() != 0, "contacts revision bumped");
+
+      // 9. contacts_sync keeps the address book fresh while the login is idle.
+      const auto before = login.ContactsRevision();
+      Exchange(login, identity, kIncoming,
+               nlohmann::json{{"type", "contacts_sync"},
+                              {"account_contacts", nlohmann::json::array(
+                                   {{{"device_id", "333333333"},
+                                     {"relation", "member"},
+                                     {"online", false},
+                                     {"last_connected_at", 1700000200},
+                                     {"alias", "Lab"},
+                                     {"group", ""}}})}});
+      const auto synced = login.AccountContacts();
+      Check(synced.size() == 1, "contacts_sync replaced the address book");
+      Check(synced.size() == 1 && synced[0].alias == "Lab",
+            "contacts_sync parsed the alias");
+      Check(login.ContactsRevision() != before, "contacts_sync bumped revision");
+
+      // 10. A malformed entry is skipped instead of poisoning the list.
+      Exchange(login, identity, kIncoming,
+               nlohmann::json{{"type", "contacts_sync"},
+                              {"account_contacts", nlohmann::json::array(
+                                   {{{"device_id", ""}, {"relation", "member"}},
+                                    {{"device_id", "444444444"},
+                                     {"relation", "visited"}}})}});
+      Check(login.AccountContacts().size() == 1, "empty device id skipped");
+    }
+
+    // 11. The address book survives a restart through the cache file.
+    {
+      std::vector<DeviceLogin::AccountContact> saved;
+      DeviceLogin::AccountContact member;
+      member.device_id = "555555555";
+      member.relation = "member";
+      member.online = true;
+      member.last_connected_at = 1700000300;
+      member.alias = "Home";
+      member.group = "Family";
+      saved.push_back(member);
+      AccountContactsCache cache(directory / "account-contacts.json");
+      Check(cache.Save("lyst.example:4532", "joker", saved), "cache saved");
+      std::vector<DeviceLogin::AccountContact> loaded;
+      std::string account, server;
+      Check(cache.Load(&loaded, &account, &server), "cache loaded");
+      Check(loaded.size() == 1, "cache kept one contact");
+      Check(loaded.size() == 1 && loaded[0].alias == "Home", "cache alias");
+      Check(account == "joker" && server == "lyst.example:4532",
+            "cache remembers server and account");
+      // 12. The one-shot "this device named itself" flag survives a restart,
+      // so a name cleared by the user is not restored on every launch.
+      cache.set_self_named(true);
+      Check(cache.Save("lyst.example:4532", "joker", saved),
+            "cache saved with the naming flag");
+      AccountContactsCache reloaded(directory / "account-contacts.json");
+      std::vector<DeviceLogin::AccountContact> reloaded_contacts;
+      Check(reloaded.Load(&reloaded_contacts, nullptr, nullptr),
+            "cache reloaded");
+      Check(reloaded.self_named(), "cache remembers the device was named");
+      Check(!reloaded_contacts.empty() && reloaded_contacts[0].alias == "Home",
+            "naming flag keeps the contacts");
+    }
+      // 12. The first login names this device after the computer name, unless
+      // the server already holds a name or the user cleared it before.
+      std::vector<DeviceLogin::AccountContact> book;
+      DeviceLogin::AccountContact self;
+      self.device_id = "555555555";
+      self.relation = "member";
+      book.push_back(self);
+      Check(FirstLoginDeviceAlias(book, "555555555", "DESKTOP-ABC", false) ==
+                "DESKTOP-ABC",
+            "unnamed device takes the computer name");
+      Check(FirstLoginDeviceAlias(book, "555555555", "DESKTOP-ABC", true).empty(),
+            "an already named device is left alone");
+      book[0].alias = "Office";
+      Check(FirstLoginDeviceAlias(book, "555555555", "DESKTOP-ABC", false).empty(),
+            "an existing alias is not overwritten");
+      Check(FirstLoginDeviceAlias(book, "999999999", "DESKTOP-ABC", false).empty(),
+            "a device outside the book is not named");
+      book[0].alias.clear();
+      Check(FirstLoginDeviceAlias(book, "555555555", " \t\n ", false).empty(),
+            "a blank computer name is not sent");
+      Check(SanitizeContactAlias("  Work \t PC \n") == "Work  PC",
+            "alias drops control characters and outer spaces");
+      Check(SanitizeContactAlias(std::string(40, 'a')).size() == 32,
+            "alias is cut to the server limit");
+      const std::string wide = "设备名称设备名称设备名称";
+      Check(SanitizeContactAlias(wide) == wide.substr(0, 30),
+            "alias cut keeps whole utf-8 characters");
+
+      // 13. A same-account device joins without asking for a password: the
+      // signal server authorizes it. Other targets still prompt up front.
+      ConnectionAuthState member_auth;
+      Check(member_auth.Begin("", true), "a passwordless join is attempted");
+      auto snapshot = member_auth.Get();
+      Check(!snapshot.password_required && snapshot.validating,
+            "the password dialog stays closed while the join is attempted");
+      ConnectionAuthState stranger_auth;
+      Check(!stranger_auth.Begin(""), "an empty password does not join blindly");
+      snapshot = stranger_auth.Get();
+      Check(snapshot.password_required, "the password dialog opens for strangers");
   } catch (const std::exception& error) {
     std::cerr << "FAILED: exception: " << error.what() << "\n";
     return 1;

@@ -341,9 +341,6 @@ inline constexpr TranslationRow kTranslationRows[] = {
   {"画面接收中...", {"画面接收中...", "Receiving screen...", "Получение изображения...", "畫面接收中...", "受信画面…", "수신화면...", "Empfangsbildschirm...", "Écran de réception...", "Pantalla de recepción...", "Recebendo tela...", "Ekran görüntüsü alınıyor…", "מקבל את המסך..."}},
   {"画面设置", {"画面设置", "Video settings", "Настройки видео", "畫面設定", "ビデオ設定", "영상 설정", "Videoeinstellungen", "Paramètres vidéo", "Configuración de vídeo", "Configurações de vídeo", "Görüntü ayarları", "הגדרות וידאו"}},
   {"画面质量", {"画面质量", "Video Quality", "Качество видео", "畫面質量", "ビデオ品質", "비디오 품질", "Videoqualität", "Qualité vidéo", "Calidad de vídeo", "Qualidade de vídeo", "Görüntü kalitesi", "איכות וידאו"}},
-  {"自定义", {"自定义", "Custom", "Своё", "自訂", "カスタム", "사용자 지정", "Benutzerdefiniert", "Personnalisé", "Personalizado", "Personalizado", "Özel", "מותאם אישית"}},
-  {"码率", {"码率", "Bitrate", "Битрейт", "位元率", "ビットレート", "비트레이트", "Bitrate", "Débit", "Tasa de bits", "Taxa de bits", "Bit hızı", "קצב סיביות"}},
-  {"缩放比例", {"缩放比例", "Display Scale", "Масштаб экрана", "縮放比例", "表示スケール", "화면 배율", "Anzeigeskalierung", "Échelle de l'affichage", "Escala de pantalla", "Escala de exibição", "Ekran ölçeği", "התאמת תצוגה"}},
   {"画面采集帧率", {"画面采集帧率", "Video Capture Frame Rate", "Частота захвата видео", "畫面採集幀率", "ビデオキャプチャフレームレート", "비디오 캡처 프레임 속도", "Bildrate der Videoaufnahme", "Fréquence d'images de capture vidéo", "Velocidad de fotogramas de captura de vídeo", "Taxa de quadros de captura de vídeo", "Ekran yakalama kare hızı", "קצב פריימים ללכידת וידאו"}},
   {"界面", {"界面", "Interface", "Интерфейс", "介面", "インターフェース", "인터페이스", "Oberfläche", "Interfaces", "Interfaz", "Interface", "Arayüz", "ממשק"}},
   {"登录桌面时自启", {"登录桌面时自启", "Start at desktop login", "Запуск при входе в систему", "登入桌面時自啟", "デスクトップログインで起動", "데스크톱 로그인에서 시작", "Beginnen Sie mit der Desktop-Anmeldung", "Démarrer lors de la connexion au bureau", "Iniciar sesión en el escritorio", "Comece no login da área de trabalho", "Masaüstünde oturum açıldığında başlat", "הפעלה בכניסה למחשב"}},
@@ -624,9 +621,6 @@ inline constexpr TranslationRow kTranslationRows[] = {
   {"后台主机在线", {"后台主机在线", "Background host online", "Фоновый хост в сети", "背景主機在線", "バックグラウンドホストはオンラインです", "백그라운드 호스트 온라인", "Hintergrundhost online", "Hôte en arrière-plan en ligne", "Host en segundo plano en línea", "Host em segundo plano online", "Arka plan ana makinesi çevrimiçi", "המארח ברקע מחובר"}},
   {"后台主机离线", {"后台主机离线", "Background host offline", "Фоновый хост не в сети", "背景主機離線", "バックグラウンドホストはオフラインです", "백그라운드 호스트 오프라인", "Hintergrundhost offline", "Hôte en arrière-plan hors ligne", "Host en segundo plano sin conexión", "Host em segundo plano offline", "Arka plan ana makinesi çevrimdışı", "המארח ברקע אינו מחובר"}},
   {"正在获取后台主机状态", {"正在获取后台主机状态", "Checking background host status", "Проверка состояния фонового хоста", "正在取得背景主機狀態", "バックグラウンドホストの状態を確認中", "백그라운드 호스트 상태 확인 중", "Status des Hintergrundhosts wird abgefragt", "Vérification de l’état de l’hôte en arrière-plan", "Consultando el estado del host en segundo plano", "Verificando o estado do host em segundo plano", "Arka plan ana makinesinin durumu denetleniyor", "בודק את מצב המארח ברקע"}},
-  {"后台服务未运行", {"后台服务未运行", "Background service not running", "Фоновая служба не запущена", "背景服務未執行", "バックグラウンドサービスが実行されていません", "백그라운드 서비스가 실행되고 있지 않습니다", "Hintergrunddienst wird nicht ausgeführt", "Le service en arrière-plan n’est pas en cours d’exécution", "El servicio en segundo plano no se está ejecutando", "O serviço em segundo plano não está em execução", "Arka plan hizmeti çalışmıyor", "השירות ברקע אינו פועל"}},
-  {"账号或密码错误", {"账号或密码错误", "Incorrect account or password", "Неверная учётная запись или пароль", "帳號或密碼錯誤", "アカウントまたはパスワードが正しくありません", "계정 또는 비밀번호가 올바르지 않습니다", "Konto oder Passwort falsch", "Compte ou mot de passe incorrect", "Cuenta o contraseña incorrectos", "Conta ou senha incorreta", "Hesap veya şifre hatalı", "חשבון או סיסמה שגויים"}},
-  {"服务器要求账号校验", {"服务器要求账号校验", "Server requires account verification", "Сервер требует проверку учётной записи", "伺服器要求帳號驗證", "サーバーがアカウント認証を要求しています", "서버가 계정 인증을 요구합니다", "Der Server verlangt eine Kontoprüfung", "Le serveur exige une vérification du compte", "El servidor requiere verificación de cuenta", "O servidor exige verificação de conta", "Sunucu hesap doğrulaması istiyor", "השרת דורש אימות חשבון"}},
   {"后台主机位于其他 Windows 会话", {"后台主机位于其他 Windows 会话", "The background host is in another Windows session", "Фоновый хост работает в другом сеансе Windows", "背景主機位於其他 Windows 工作階段", "バックグラウンドホストは別の Windows セッションで実行されています", "백그라운드 호스트가 다른 Windows 세션에서 실행 중입니다", "Der Hintergrundhost läuft in einer anderen Windows-Sitzung", "L’hôte en arrière-plan s’exécute dans une autre session Windows", "El host en segundo plano está en otra sesión de Windows", "O host em segundo plano está em outra sessão do Windows", "Arka plan ana makinesi başka bir Windows oturumunda çalışıyor", "המארח ברקע פועל בהפעלת Windows אחרת"}},
   {"通过 IP 添加", {"通过 IP 添加", "Add by IP", "Добавить по IP", "透過 IP 新增", "IP で追加", "IP로 추가", "Über IP hinzufügen", "Ajouter par IP", "Añadir por IP", "Adicionar por IP", "IP ile ekle", "הוספה לפי IP"}},
   {"显示帧率", {"显示帧率", "Display FPS", "FPS показа", "顯示幀率", "表示 FPS", "표시 FPS", "Anzeige-FPS", "FPS affichés", "FPS mostrados", "FPS exibidos", "Görüntü FPS", "קצב תצוגה"}},
@@ -671,6 +665,28 @@ inline constexpr TranslationRow kTranslationRows[] = {
   {"控制 Windows 或 Linux 时，Command 对应 Ctrl，Control 对应 Win 或 Super。", {"控制 Windows 或 Linux 时，Command 对应 Ctrl，Control 对应 Win 或 Super。", "When controlling Windows or Linux, Command sends Ctrl and Control sends Win or Super.", "При управлении Windows или Linux клавиша Command отправляет Ctrl, а Control — Win или Super.", "控制 Windows 或 Linux 時，Command 對應 Ctrl，Control 對應 Win 或 Super。", "Windows または Linux の操作時に、Command を Ctrl に、Control を Win または Super に割り当てます。", "Windows 또는 Linux를 제어할 때 Command는 Ctrl로, Control은 Win 또는 Super로 매핑합니다.", "Beim Steuern von Windows oder Linux sendet Command Ctrl und Control sendet Win oder Super.", "Lors du contrôle de Windows ou Linux, Command envoie Ctrl et Control envoie Win ou Super.", "Al controlar Windows o Linux, Command envía Ctrl y Control envía Win o Super.", "Ao controlar o Windows ou Linux, Command envia Ctrl e Control envia Win ou Super.", "Windows veya Linux kontrol edilirken Command tuşu Ctrl, Control tuşu Win veya Super gönderir.", "בעת שליטה ב-Windows או ב-Linux, המקש Command שולח Ctrl והמקש Control שולח Win או Super."}},
   {"仅在控制端播放音频", {"仅在控制端播放音频", "Sound on controller only", "Звук только на управляющем устройстве", "僅在控制端播放音訊", "操作側だけで音を再生", "제어 기기에서만 소리 재생", "Ton nur am Steuergerät", "Son sur l’appareil de contrôle uniquement", "Sonido solo en el dispositivo de control", "Som só no dispositivo de controle", "Ses yalnızca kontrol cihazında", "שמע במכשיר השולט בלבד"}},
   {"本机音频输出静音失败。请检查输出设备和系统音频录制权限。", {"本机音频输出静音失败。请检查输出设备和系统音频录制权限。", "Could not mute local audio. Check the output device and system audio recording permission.", "Не удалось отключить местный звук. Проверьте устройство вывода и разрешение на запись системного звука.", "本機音訊輸出靜音失敗。請檢查輸出裝置和系統音訊錄製權限。", "ローカル出力を消音できません。出力機器とシステム音声の録音権限を確認してください。", "로컬 출력을 음소거할 수 없습니다. 출력 장치와 시스템 오디오 녹음 권한을 확인하세요.", "Lokale Audioausgabe konnte nicht stummgeschaltet werden. Ausgabegerät und Berechtigung zur Systemaudioaufnahme prüfen.", "Impossible de couper le son local. Vérifiez le périphérique de sortie et l’autorisation d’enregistrer le son système.", "No se pudo silenciar la salida local. Compruebe el dispositivo de salida y el permiso para grabar el audio del sistema.", "Não foi possível silenciar o áudio local. Verifique o dispositivo de saída e a permissão para gravar o áudio do sistema.", "Yerel ses kapatılamadı. Çıkış aygıtını ve sistem sesini kaydetme iznini kontrol edin.", "לא ניתן להשתיק את הפלט המקומי. יש לבדוק את התקן הפלט ואת ההרשאה להקלטת שמע המערכת."}},
+  {"通讯录", {"通讯录", "Contacts", "Контакты", "通訊錄", "連絡先", "연락처", "Kontakte", "Contacts", "Contactos", "Contatos", "Kişiler", "אנשי קשר"}},
+  {"账号下暂无设备", {"账号下暂无设备", "No devices in this account", "В аккаунте нет устройств", "帳號下暫無裝置", "このアカウントのデバイスはありません", "이 계정의 기기가 없습니다", "Keine Geräte in diesem Konto", "Aucun appareil dans ce compte", "No hay dispositivos en esta cuenta", "Nenhum dispositivo nesta conta", "Bu hesapta cihaz yok", "אין מכשירים בחשבון הזה"}},
+  {"在同一账号登录的设备会自动显示在这里", {"在同一账号登录的设备会自动显示在这里", "Devices signed in with the same account appear here automatically", "Устройства, вошедшие с тем же аккаунтом, появятся здесь автоматически", "以同一帳號登入的裝置會自動顯示在這裡", "同じアカウントでサインインしたデバイスがここに自動的に表示されます", "같은 계정으로 로그인한 기기가 여기에 자동으로 표시됩니다", "Geräte mit demselben Konto erscheinen hier automatisch", "Les appareils connectés avec le même compte apparaissent ici automatiquement", "Los dispositivos con la misma cuenta aparecen aquí automáticamente", "Dispositivos com a mesma conta aparecem aqui automaticamente", "Aynı hesapla oturum açan cihazlar burada otomatik olarak görünür", "מכשירים שנכנסו עם אותו חשבון יופיעו כאן אוטומטית"}},
+  {"自定义", {"自定义", "Custom", "Своё", "自訂", "カスタム", "사용자 지정", "Benutzerdefiniert", "Personnalisé", "Personalizado", "Personalizado", "Özel", "מותאם אישית"}},
+  {"码率", {"码率", "Bitrate", "Битрейт", "位元率", "ビットレート", "비트레이트", "Bitrate", "Débit", "Tasa de bits", "Taxa de bits", "Bit hızı", "קצב סיביות"}},
+  {"缩放比例", {"缩放比例", "Display Scale", "Масштаб экрана", "縮放比例", "表示スケール", "화면 배율", "Anzeigeskalierung", "Échelle de l'affichage", "Escala de pantalla", "Escala de exibição", "Ekran ölçeği", "התאמת תצוגה"}},
+  {"后台服务未运行", {"后台服务未运行", "Background service not running", "Фоновая служба не запущена", "背景服務未執行", "バックグラウンドサービスが実行されていません", "백그라운드 서비스가 실행되고 있지 않습니다", "Hintergrunddienst wird nicht ausgeführt", "Le service en arrière-plan n’est pas en cours d’exécution", "El servicio en segundo plano no se está ejecutando", "O serviço em segundo plano não está em execução", "Arka plan hizmeti çalışmıyor", "השירות ברקע אינו פועל"}},
+  {"账号或密码错误", {"账号或密码错误", "Incorrect account or password", "Неверная учётная запись или пароль", "帳號或密碼錯誤", "アカウントまたはパスワードが正しくありません", "계정 또는 비밀번호가 올바르지 않습니다", "Konto oder Passwort falsch", "Compte ou mot de passe incorrect", "Cuenta o contraseña incorrectos", "Conta ou senha incorreta", "Hesap veya şifre hatalı", "חשבון או סיסמה שגויים"}},
+  {"服务器要求账号校验", {"服务器要求账号校验", "Server requires account verification", "Сервер требует проверку учётной записи", "伺服器要求帳號驗證", "サーバーがアカウント認証を要求しています", "서버가 계정 인증을 요구합니다", "Der Server verlangt eine Kontoprüfung", "Le serveur exige une vérification du compte", "El servidor requiere verificación de cuenta", "O servidor exige verificação de conta", "Sunucu hesap doğrulaması istiyor", "השרת דורש אימות חשבון"}},
+  {"我的设备", {"我的设备", "My devices", "Мои устройства", "我的裝置", "マイデバイス", "내 기기", "Meine Geräte", "Mes appareils", "Mis dispositivos", "Meus dispositivos", "Cihazlarım", "ההתקנים שלי"}},
+  {"曾连接设备", {"曾连接设备", "Previously connected", "Устройства, к которым я подключался", "曾連線裝置", "接続したデバイス", "연결한 기기", "Verbundene Geräte", "Appareils connectés", "Dispositivos conectados", "Dispositivos conectados", "Bağlandığım cihazlar", "התקנים שהתחברתי אליהם"}},
+  {"本机", {"本机", "This device", "Это устройство", "本機", "このデバイス", "이 기기", "Dieses Gerät", "Cet appareil", "Este dispositivo", "Este dispositivo", "Bu cihaz", "המכשיר הזה"}},
+  {"搜索设备", {"搜索设备", "Search devices", "Поиск устройств", "搜尋裝置", "デバイスを検索", "기기 검색", "Geräte suchen", "Rechercher des appareils", "Buscar dispositivos", "Pesquisar dispositivos", "Cihaz ara", "חיפוש התקנים"}},
+  {"管理分组", {"管理分组", "Manage groups", "Управление группами", "管理分組", "グループを管理", "그룹 관리", "Gruppen verwalten", "Gérer les groupes", "Gestionar grupos", "Gerenciar grupos", "Grupları yönet", "ניהול קבוצות"}},
+  {"最后上线", {"最后上线", "Last online", "Последняя активность", "最後上線", "最終オンライン", "마지막 온라인", "Zuletzt online", "Dernière connexion", "Última conexión", "Última conexão", "Son çevrimiçi", "מחובר לאחרונה"}},
+  {"最近添加", {"最近添加", "Recently added", "Недавно добавленные", "最近新增", "最近追加", "최근 추가됨", "Kürzlich hinzugefügt", "Ajoutés récemment", "Añadidos recientemente", "Adicionados recentemente", "Son eklenenler", "נוספו לאחרונה"}},
+  {"卡片视图", {"卡片视图", "Card view", "Карточки", "卡片檢視", "カード表示", "카드 보기", "Kartenansicht", "Vue cartes", "Vista de tarjetas", "Visualização em cartões", "Kart görünümü", "תצוגת כרטיסים"}},
+  {"列表视图", {"列表视图", "List view", "Список", "清單檢視", "リスト表示", "목록 보기", "Listenansicht", "Vue liste", "Vista de lista", "Visualização em lista", "Liste görünümü", "תצוגת רשימה"}},
+  {"设备详情", {"设备详情", "Device details", "Сведения об устройстве", "裝置詳情", "デバイスの詳細", "기기 정보", "Gerätedetails", "Détails de l'appareil", "Detalles del dispositivo", "Detalhes do dispositivo", "Cihaz ayrıntıları", "פרטי ההתקן"}},
+  {"从通讯录移除", {"从通讯录移除", "Remove from address book", "Удалить из адресной книги", "從通訊錄移除", "アドレス帳から削除", "주소록에서 제거", "Aus Adressbuch entfernen", "Retirer du carnet d'adresses", "Quitar de la libreta de direcciones", "Remover da agenda", "Adres defterinden kaldır", "הסרה מפנקס הכתובות"}},
+  {"移出后该设备需要重新登录并验证，才会再次出现在通讯录中。", {"移出后该设备需要重新登录并验证，才会再次出现在通讯录中。", "After removal the device must sign in and verify again before it reappears in the address book.", "После удаления устройству потребуется снова войти и пройти проверку, чтобы снова появиться в адресной книге.", "移出後該裝置需要重新登入並驗證，才會再次出現在通訊錄中。", "削除後、このデバイスが再びアドレス帳に表示されるには再ログインと認証が必要です。", "제거한 기기는 다시 로그인하고 인증해야 주소록에 다시 나타납니다.", "Nach dem Entfernen muss sich das Gerät erneut anmelden und verifizieren, bevor es wieder im Adressbuch erscheint.", "Après suppression, l'appareil doit se reconnecter et se vérifier pour réapparaître dans le carnet d'adresses.", "Tras eliminarlo, el dispositivo debe iniciar sesión y verificarse de nuevo para volver a aparecer en la libreta de direcciones.", "Após a remoção, o dispositivo precisa entrar e verificar novamente para reaparecer na agenda.", "Kaldırıldıktan sonra cihazın adres defterinde yeniden görünmesi için tekrar oturum açıp doğrulanması gerekir.", "לאחר ההסרה ההתקן חייב להתחבר ולאמת מחדש כדי להופיע שוב בפנקס הכתובות."}},
+  {"名称", {"名称", "Name", "Имя", "名稱", "名前", "이름", "Name", "Nom", "Nombre", "Nome", "Ad", "שם"}},
 };
 
 struct NamedTranslation { const char* name; const char* literal; };
@@ -849,9 +865,6 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"video_quality_high", "高"},
   {"video_quality_medium", "中"},
   {"video_quality_low", "低"},
-  {"video_quality_custom", "自定义"},
-  {"video_bitrate", "码率"},
-  {"display_scale", "缩放比例"},
   {"video_encode_format", "视频编码格式"},
   {"av1", "AV1"},
   {"codec_auto", "H.264 / H.265（优先 H.265）"},
@@ -1013,9 +1026,6 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"host_online", "后台主机在线"},
   {"host_offline", "后台主机离线"},
   {"host_checking", "正在获取后台主机状态"},
-  {"host_idle", "后台服务未运行"},
-  {"signal_account_invalid", "账号或密码错误"},
-  {"signal_account_required", "服务器要求账号校验"},
   {"host_other_session", "后台主机位于其他 Windows 会话"},
   {"keyboard_settings", "键盘"},
   {"swap_macos_ctrl_cmd", "控制 macOS 时互换 Ctrl 与 Command"},
@@ -1050,6 +1060,29 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"swap_remote_ctrl_cmd_hint", "控制 Windows 或 Linux 时，Command 对应 Ctrl，Control 对应 Win 或 Super。"},
   {"mute_local_audio", "仅在控制端播放音频"},
   {"mute_local_audio_failed", "本机音频输出静音失败。请检查输出设备和系统音频录制权限。"},
+  {"contacts", "通讯录"},
+  {"contacts_empty", "账号下暂无设备"},
+  {"contacts_empty_hint", "在同一账号登录的设备会自动显示在这里"},
+  {"video_quality_custom", "自定义"},
+  {"video_bitrate", "码率"},
+  {"display_scale", "缩放比例"},
+  {"host_idle", "后台服务未运行"},
+  {"signal_account_invalid", "账号或密码错误"},
+  {"signal_account_required", "服务器要求账号校验"},
+  {"my_devices", "我的设备"},
+  {"visited_devices", "曾连接设备"},
+  {"this_device", "本机"},
+  {"search_devices", "搜索设备"},
+  {"group", "分组"},
+  {"manage_groups", "管理分组"},
+  {"last_online", "最后上线"},
+  {"recently_added", "最近添加"},
+  {"card_view", "卡片视图"},
+  {"list_view", "列表视图"},
+  {"device_details", "设备详情"},
+  {"remove_contact", "从通讯录移除"},
+  {"remove_contact_hint", "移出后该设备需要重新登录并验证，才会再次出现在通讯录中。"},
+  {"contacts_name", "名称"},
 };
 inline constexpr const char* kSlintLiterals[] = {
   "此端口已被占用，",
@@ -1481,9 +1514,6 @@ inline constexpr const char* kSlintLiterals[] = {
   X(video_quality_high) \
   X(video_quality_medium) \
   X(video_quality_low) \
-  X(video_quality_custom) \
-  X(video_bitrate) \
-  X(display_scale) \
   X(video_encode_format) \
   X(av1) \
   X(codec_auto) \
@@ -1645,9 +1675,6 @@ inline constexpr const char* kSlintLiterals[] = {
   X(host_online) \
   X(host_offline) \
   X(host_checking) \
-  X(host_idle) \
-  X(signal_account_invalid) \
-  X(signal_account_required) \
   X(host_other_session) \
   X(keyboard_settings) \
   X(swap_macos_ctrl_cmd) \
@@ -1681,7 +1708,30 @@ inline constexpr const char* kSlintLiterals[] = {
   X(swap_remote_ctrl_cmd) \
   X(swap_remote_ctrl_cmd_hint) \
   X(mute_local_audio) \
-  X(mute_local_audio_failed)
+  X(mute_local_audio_failed) \
+  X(contacts) \
+  X(contacts_empty) \
+  X(contacts_empty_hint) \
+  X(video_quality_custom) \
+  X(video_bitrate) \
+  X(display_scale) \
+  X(host_idle) \
+  X(signal_account_invalid) \
+  X(signal_account_required) \
+  X(my_devices) \
+  X(visited_devices) \
+  X(this_device) \
+  X(search_devices) \
+  X(group) \
+  X(manage_groups) \
+  X(last_online) \
+  X(recently_added) \
+  X(card_view) \
+  X(list_view) \
+  X(device_details) \
+  X(remove_contact) \
+  X(remove_contact_hint) \
+  X(contacts_name)
 
 }  // namespace localization
 }  // namespace crossdesk

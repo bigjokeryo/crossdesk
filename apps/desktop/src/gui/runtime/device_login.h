@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,18 @@ class DeviceLogin {
     // Server-side state of the ticket we sent: missing/expired/invalid/...
     std::string ticket_state;
     int retry_after = 0;
+  };
+
+  // One address book entry delivered with a self-hosted server login reply or
+  // a contacts_sync answer. relation is "member" (devices bound to the same
+  // account) or "visited" (devices this account connected to).
+  struct AccountContact {
+    std::string device_id;
+    std::string relation;
+    bool online = false;
+    std::int64_t last_connected_at = 0;
+    std::string alias;
+    std::string group;
   };
 
   int Exchange(MiniRtcSignalExchangeStage stage, const nlohmann::json& message,
@@ -74,6 +87,13 @@ class DeviceLogin {
   // check failed (the device is therefore offline/permission-limited).
   std::string AccountError() const;
   std::vector<std::string> AccountDevices() const;
+  // Address book of the self-hosted server account this login belongs to.
+  // Updated by the login reply and by contacts_sync answers; the UI thread
+  // polls a copy together with ContactsRevision() to apply it exactly once.
+  std::vector<AccountContact> AccountContacts() const;
+  std::uint64_t ContactsRevision() const;
+  // Account username sent in the login JSON (empty for the public server).
+  std::string AccountName() const;
 
   bool IdentityRejected() const { return recovery_ == Recovery::Rejected; }
   bool RequestRegistration() {
@@ -96,6 +116,11 @@ class DeviceLogin {
   mutable std::mutex account_mutex_;
   std::string account_error_;
   std::vector<std::string> account_devices_;
+  std::vector<AccountContact> account_contacts_;
+  std::uint64_t contacts_revision_ = 0;
+  // Caller holds account_mutex_. Replaces the address book and bumps the
+  // revision even for an identical payload: the wall merge is idempotent.
+  void ApplyContactsLocked(const nlohmann::json& contacts);
   Phase phase_ = Phase::Idle;
   bool used_password_ = false;
 

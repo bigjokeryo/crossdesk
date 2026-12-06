@@ -13,6 +13,7 @@ import { DeviceCardStyle } from "device_card_actions.slint";
 import { GalleryMenuButton, GalleryMenuItem } from "gallery_menu_button.slint";
 import { DeviceGroupDialog, DeviceGroupOption } from "device_group_dialog.slint";
 import { GalleryView, GalleryTile, GalleryRecentDevice, GalleryActionDevice } from "gallery_view.slint";
+import { ContactsPanel, ContactEntry, ContactStrings } from "contacts_panel.slint";
 import { GalleryNetworkDialog, GalleryNetworkDevice } from "gallery_network_dialog.slint";
 import { SettingsDialog, SettingsButton, SettingsSelect, SettingsGroup, SettingsRow, SettingsToggleRow, SettingsHintToggleRow } from "settings_controls.slint";
 import { GallerySettings } from "gallery_settings.slint";
@@ -38,6 +39,9 @@ export struct RecentConnection {
     thumbnail: image,
     has-thumbnail: bool,
     platform: string,
+    // Address book entries come from the account rather than this machine's
+    // history, so they have no platform or preview of their own.
+    contact: bool,
 }
 
 export struct ReleaseNoteBlock {
@@ -125,6 +129,9 @@ export global UiStrings {
     in-out property <string> local-desktop: "Local Desktop";
     in-out property <string> remote-desktop: "Remote Desktop";
     in-out property <string> recent-connections: "Recent Connections";
+    in-out property <string> contacts: "Contacts";
+    in-out property <string> contacts-empty: "No devices in this account";
+    in-out property <string> contacts-empty-hint: "Devices signed in with the same account appear here automatically";
     in-out property <string> local-id: "Local ID";
     in-out property <string> device-name: "Device Name";
     in-out property <string> remote-id: "Remote ID";
@@ -816,6 +823,9 @@ export component MainWindow inherits Window {
     in property <string> connection-error-detail: "";
     in property <[RecentConnection]> recent-connections;
     in-out property <bool> recent-incoming: false;
+    // True while the panel shows the self-hosted account address book instead
+    // of this machine's local connection history.
+    in-out property <bool> recent-has-contacts: false;
     callback recent-direction-selected();
     function select-history-direction(incoming: bool) {
         if root.recent-incoming != incoming {
@@ -830,6 +840,41 @@ export component MainWindow inherits Window {
         root.recent-tooltip-id = "";
         recent-scroll.viewport-x = 0px;
     }
+    changed recent-has-contacts => {
+        recent-group-filter.close-menu();
+        root.recent-tooltip-visible = false;
+        root.recent-tooltip-index = -1;
+        root.recent-tooltip-id = "";
+        recent-scroll.viewport-x = 0px;
+    }
+    // Address book panel state (self-hosted account contacts).
+    in property <[ContactEntry]> contact-entries;
+    in property <int> contact-member-count: 0;
+    in property <int> contact-visited-count: 0;
+    // Grid rows per section, computed by the backend from the window width so
+    // the cards wrap inside the panel instead of scrolling sideways.
+    in property <int> contact-member-rows: 0;
+    in property <int> contact-visited-rows: 0;
+    in-out property <length> contact-card-width: 196px;
+    // Actual width the address book panel gets from the layout, so the backend
+    // can size the card grid to it instead of guessing from the window size.
+    in-out property <length> contact-panel-width: 0px;
+    in-out property <string> contact-search: "";
+    in-out property <int> contact-sort: 0;
+    in-out property <int> contact-view: 0;
+    in property <[string]> contact-groups: [];
+    // Group names for the device group picker (starts with "Ungrouped") and the
+    // plain group list used by the group manager.
+    in property <[string]> contact-assign-groups: [];
+    in property <[string]> contact-group-names: [];
+    in-out property <int> contact-group-index: 0;
+    callback contact-connect(string);
+    callback contact-rename(string, string);
+    callback contact-assign-group(string, string);
+    callback contact-remove(string);
+    callback contact-rename-group(string, string);
+    callback contact-remove-group(string);
+    callback contact-create-group(string);
     // Cards keep a 216px minimum; at the original footprint this still yields
     // three columns, and a wider window gains columns instead of stretching.
     out property <length> recent-preview-width: max(1px, (recent-scroll.width - 24px)
@@ -1990,6 +2035,7 @@ export component MainWindow inherits Window {
 
         // Recent connections: previews, presence badges, and separate primary/overflow actions.
         recent-panel := TouchArea {
+            visible: !root.recent-has-contacts;
             y: 260px;
             height: parent.height - self.y;
             // This observer survives model resets that destroy hovered cards
@@ -2011,7 +2057,7 @@ export component MainWindow inherits Window {
             recent-heading := Text {
                 x: 20px; y: 0px; height: 32px;
                 width: min(self.preferred-width, recent-group-filter.x - history-switch.width - self.x - 24px);
-                text: UiStrings.recent-connections; font-size: 15px; font-weight: 600;
+                text: root.recent-has-contacts ? UiStrings.contacts : UiStrings.recent-connections; font-size: 15px; font-weight: 600;
                 color: WorkbenchStyle.text; vertical-alignment: center; overflow: elide;
             }
             history-switch := ModeSwitch {
@@ -2066,7 +2112,8 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         x: 84px; y: 36px; width: parent.width - 104px; height: 24px;
-                        text: root.recent-incoming ? GalleryStrings.texts[246] : root.lan-mode
+                        text: root.recent-has-contacts ? UiStrings.contacts-empty
+                            : root.recent-incoming ? GalleryStrings.texts[246] : root.lan-mode
                             ? GalleryStrings.texts[88]
                             : root.recent-group-index == 0
                             ? GalleryStrings.texts[89]
@@ -2075,7 +2122,8 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         x: 84px; y: 68px; width: parent.width - 104px; height: 20px;
-                        text: root.recent-incoming ? GalleryStrings.texts[244]
+                        text: root.recent-has-contacts ? UiStrings.contacts-empty-hint
+                            : root.recent-incoming ? GalleryStrings.texts[244]
                             : root.lan-mode ? GalleryStrings.texts[91]
                             : root.recent-group-index == 0 ? GalleryStrings.texts[92] : GalleryStrings.texts[93];
                         color: WorkbenchStyle.muted; font-size: 12px;
@@ -2145,7 +2193,7 @@ export component MainWindow inherits Window {
                                     // Keep the saved preview recognizable under the offline gray.
                                     opacity: connection-card.available ? 1 : 0.16;
                                 }
-                                if !connection.has-thumbnail: Text {
+                                if !connection.has-thumbnail && !connection.contact: Text {
                                     x: 8px;
                                     y: connection.incoming ? 19px : 0px;
                                     width: parent.width - 16px;
@@ -2162,6 +2210,12 @@ export component MainWindow inherits Window {
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                     overflow: elide;
+                                }
+                                if !connection.has-thumbnail && connection.contact: Text {
+                                    x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+                                    text: FontAwesomeIcons.display;
+                                    font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 20px;
+                                    color: white; horizontal-alignment: center; vertical-alignment: center;
                                 }
                                 if connection.incoming && connection.last-connected != "": Text {
                                     x: 8px; y: 47px; width: parent.width - 16px; height: 20px;
@@ -2332,6 +2386,37 @@ export component MainWindow inherits Window {
             }
         }
 
+        }
+        // Address book: replaces the recent-connections panel while the client is
+        // signed in to a self-hosted account.
+        if root.recent-has-contacts: ContactsPanel {
+            x: 0px; y: 260px;
+            width: parent.width;
+            height: parent.height - self.y - 30px;
+            heading: UiStrings.contacts;
+            empty-title: UiStrings.contacts-empty;
+            empty-hint: UiStrings.contacts-empty-hint;
+            entries: root.contact-entries;
+            member-count: root.contact-member-count;
+            visited-count: root.contact-visited-count;
+            member-rows: root.contact-member-rows;
+            visited-rows: root.contact-visited-rows;
+            card-width: root.contact-card-width;
+            search <=> root.contact-search;
+            sort-index <=> root.contact-sort;
+            view-index <=> root.contact-view;
+            group-labels: root.contact-groups;
+            assign-groups: root.contact-assign-groups;
+            group-names: root.contact-group-names;
+            group-index <=> root.contact-group-index;
+            connect(id) => { root.contact-connect(id); }
+            rename(id, name) => { root.contact-rename(id, name); }
+            assign-group(id, group) => { root.contact-assign-group(id, group); }
+            remove(id) => { root.contact-remove(id); }
+            rename-group(from, to) => { root.contact-rename-group(from, to); }
+            remove-group(group) => { root.contact-remove-group(group); }
+            create-group(name) => { root.contact-create-group(name); }
+            resized(width) => { root.contact-panel-width = width; }
         }
         gallery := GalleryView {
             y: 0px; width: parent.width;

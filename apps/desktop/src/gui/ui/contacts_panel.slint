@@ -1,0 +1,722 @@
+// Address book panel: the self-hosted account contact list maintained by the
+// signal server. Two sections (own devices / previously connected devices), an
+// always-pinned local card, card and list layouts, and inline dialogs for the
+// rename / group / details / remove / group-management flows.
+import { FlatSurface, UiSurface } from "ui_surface.slint";
+import { UiRadius } from "ui_radius.slint";
+import { ScrollView } from "std-widgets.slint";
+import { RoundedLineEdit } from "rounded_line_edit.slint";
+import { FontAwesomeIcons, IconButton, CompactComboBox, CompactButton, DialogSurface } from "common.slint";
+
+export global ContactStrings {
+    in-out property <string> my-devices: "My devices";
+    in-out property <string> visited-devices: "Previously connected";
+    in-out property <string> this-device: "This device";
+    in-out property <string> search-devices: "Search devices";
+    in-out property <string> group: "Group";
+    in-out property <string> manage-groups: "Manage groups";
+    in-out property <string> create-group: "New group";
+    in-out property <string> last-online: "Last online";
+    in-out property <string> recently-added: "Recently added";
+    in-out property <string> card-view: "Card view";
+    in-out property <string> list-view: "List view";
+    in-out property <string> device-details: "Device details";
+    in-out property <string> remove-contact: "Remove from address book";
+    in-out property <string> remove-contact-hint: "After removal the device must sign in and verify again before it reappears in the address book.";
+    in-out property <string> name: "Name";
+}
+
+export struct ContactEntry {
+    // Nine-digit device id (or a LAN record id).
+    id: string,
+    name: string,
+    group: string,
+    // 1 = devices signed in with the account, 2 = devices this account
+    // connected to from any of its machines.
+    section: int,
+    is-self: bool,
+    online: bool,
+    connected: bool,
+    last-online: string,
+    // Grid slot inside the section, computed by the backend from the current
+    // panel width so the cards wrap instead of scrolling sideways.
+    column: int,
+    row: int,
+}
+
+component ContactCard inherits Rectangle {
+    in property <ContactEntry> entry;
+    in property <bool> selected: false;
+    callback primary();
+    // Menu anchor in window coordinates: the backend places the popup under the
+    // clicked button rather than at a fixed corner of the panel.
+    callback menu(length, length);
+
+    width: 196px;
+    height: 132px;
+    background: white;
+    border-radius: UiRadius.surface;
+    border-width: 1px;
+    border-color: root.selected ? #b9cdf0 : UiSurface.edge;
+    clip: true;
+
+    // Device glyph with a presence dot.
+    Rectangle {
+        x: 14px; y: 14px; width: 40px; height: 40px;
+        background: #f0f4fb;
+        border-radius: UiRadius.control;
+        Text {
+            text: FontAwesomeIcons.display;
+            font-family: "Font Awesome 6 Free"; font-weight: 900;
+            font-size: 17px; color: #8297b9;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        x: 14px + 34px; y: 14px + 34px; width: 11px; height: 11px;
+        border-radius: 5.5px;
+        background: root.entry.online ? #2fa36b : #b8c1cf;
+        border-width: 2px; border-color: white;
+    }
+    if root.entry.is-self: Rectangle {
+        x: 62px; y: 14px; height: 18px; width: 52px;
+        background: #e8f2ff;
+        border-radius: 9px;
+        Text {
+            x: 6px; y: 2px;
+            text: ContactStrings.this-device;
+            color: #2b6cb0; font-size: 10px; font-weight: 600;
+        }
+    }
+    Text {
+        x: 14px; y: 62px; width: parent.width - 44px; height: 20px;
+        text: root.entry.name;
+        font-size: 13px; font-weight: 600; overflow: elide;
+        color: #22252b;
+    }
+    Text {
+        x: 14px; y: 82px; width: parent.width - 44px; height: 16px;
+        text: root.entry.group == "" ? root.entry.id : root.entry.id + " · " + root.entry.group;
+        font-size: 10px; color: #858c97; overflow: elide;
+    }
+    Text {
+        x: 14px; y: 102px; width: parent.width - 44px; height: 16px;
+        text: root.entry.last-online;
+        font-size: 10px; color: #858c97; overflow: elide;
+    }
+    // Hover/click target for the whole card, except the menu button.
+    touch := TouchArea {
+        x: 0px; y: 0px; width: parent.width - 34px; height: parent.height;
+        clicked => { root.primary(); }
+    }
+    if !root.entry.is-self: IconButton {
+        x: parent.width - 32px; y: 8px; width: 24px; height: 24px;
+        icon: FontAwesomeIcons.ellipsis-vertical; icon-size: 13px;
+        tooltip: "";
+        clicked => {
+            root.menu(self.absolute-position.x + self.width,
+                      self.absolute-position.y + 38px);
+        }
+    }
+}
+
+component ContactRow inherits Rectangle {
+    in property <ContactEntry> entry;
+    in property <bool> selected: false;
+    callback primary();
+    callback menu(length, length);
+
+    height: 42px;
+    background: self.selected ? #eef4fd : row-touch.has-hover ? #f5f8fd : transparent;
+    border-radius: UiRadius.control;
+
+    Rectangle {
+        x: 8px; y: 9px; width: 24px; height: 24px;
+        background: #f0f4fb; border-radius: 6px;
+        Text {
+            text: FontAwesomeIcons.display;
+            font-family: "Font Awesome 6 Free"; font-weight: 900;
+            font-size: 11px; color: #8297b9;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        x: 28px; y: 27px; width: 8px; height: 8px; border-radius: 4px;
+        background: root.entry.online ? #2fa36b : #b8c1cf;
+        border-width: 1.5px; border-color: white;
+    }
+    Text {
+        x: 42px; y: 0px; width: parent.width - 42px - 220px; height: parent.height;
+        text: root.entry.name + (root.entry.is-self ? "  ·  " + ContactStrings.this-device : "");
+        vertical-alignment: center; font-size: 12px; font-weight: 600;
+        color: #22252b; overflow: elide;
+    }
+    Text {
+        x: parent.width - 250px; width: 90px; height: parent.height;
+        text: root.entry.group == "" ? "-" : root.entry.group;
+        vertical-alignment: center; font-size: 11px; color: #858c97; overflow: elide;
+    }
+    Text {
+        x: parent.width - 158px; width: 120px; height: parent.height;
+        text: root.entry.last-online;
+        vertical-alignment: center; font-size: 11px; color: #858c97; overflow: elide;
+    }
+    Text {
+        x: parent.width - 66px; width: 32px; height: parent.height;
+        text: root.entry.online ? "●" : "○";
+        color: root.entry.online ? #2fa36b : #b8c1cf;
+        vertical-alignment: center; horizontal-alignment: center; font-size: 9px;
+    }
+    if !root.entry.is-self: IconButton {
+        x: parent.width - 34px; y: 6px; width: 28px; height: 28px;
+        icon: FontAwesomeIcons.ellipsis-vertical; icon-size: 13px;
+        clicked => {
+            root.menu(self.absolute-position.x + self.width,
+                      self.absolute-position.y + 36px);
+        }
+    }
+    row-touch := TouchArea {
+        x: 0px; y: 0px; width: parent.width - 36px; height: parent.height;
+        clicked => { root.primary(); }
+    }
+}
+
+component ContactDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> prompt;
+    in property <string> accept-label: "OK";
+    in-out property <string> value;
+    callback accept();
+    callback cancel();
+
+    background: #14233b66;
+    TouchArea { }
+
+    DialogSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 340px; height: 168px;
+        VerticalLayout {
+            padding: 18px; spacing: 12px;
+            Text { text: root.title; font-size: 14px; font-weight: 600; color: #22252b; }
+            Text { text: root.prompt; font-size: 12px; color: #858c97; overflow: elide; }
+            RoundedLineEdit {
+                height: 30px;
+                text <=> root.value;
+                accepted => { root.accept(); }
+            }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                CompactButton { width: 76px; height: 28px; text: "Cancel"; clicked => { root.cancel(); } }
+                CompactButton { width: 76px; height: 28px; primary: true; text: root.accept-label; clicked => { root.accept(); } }
+            }
+        }
+    }
+}
+
+component ContactConfirm inherits Rectangle {
+    in property <string> title;
+    in property <string> message;
+    callback confirm();
+    callback cancel();
+
+    background: #14233b66;
+    TouchArea { }
+
+    DialogSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 360px; height: 196px;
+        VerticalLayout {
+            padding: 18px; spacing: 14px;
+            Text { text: root.title; font-size: 14px; font-weight: 600; color: #22252b; }
+            Text { text: root.message; font-size: 12px; color: #6b7280; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                CompactButton { width: 76px; height: 28px; text: "Cancel"; clicked => { root.cancel(); } }
+                CompactButton { width: 76px; height: 28px; primary: true; text: "OK"; clicked => { root.confirm(); } }
+            }
+        }
+    }
+}
+
+component ContactDetails inherits Rectangle {
+    in property <string> name;
+    in property <string> id;
+    callback close();
+
+    background: #14233b66;
+    TouchArea { }
+
+    DialogSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 360px; height: 180px;
+        VerticalLayout {
+            padding: 18px; spacing: 10px;
+            Text { text: ContactStrings.device-details; font-size: 14px; font-weight: 600; color: #22252b; }
+            HorizontalLayout { spacing: 12px; Text { width: 90px; text: ContactStrings.name; font-size: 12px; color: #858c97; } Text { text: root.name; font-size: 12px; color: #22252b; } }
+            HorizontalLayout { spacing: 12px; Text { width: 90px; text: "ID"; font-size: 12px; color: #858c97; } Text { text: root.id; font-size: 12px; color: #22252b; } }
+            HorizontalLayout { alignment: end; CompactButton { width: 76px; height: 28px; text: "OK"; clicked => { root.close(); } } }
+        }
+    }
+}
+
+// Picks an existing group for one device, or names a new one inline.
+component ContactGroupDialog inherits Rectangle {
+    in property <string> title;
+    in property <[string]> options;
+    in property <int> current: -1;
+    in property <string> create-label;
+    in-out property <string> new-value;
+    callback pick(int);
+    callback create(string);
+    callback cancel();
+
+    background: #14233b66;
+    TouchArea { }
+
+    DialogSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 360px; height: 356px;
+        VerticalLayout {
+            padding: 18px; spacing: 10px;
+            Text { text: root.title; font-size: 14px; font-weight: 600; color: #22252b; }
+            ScrollView {
+                height: 168px;
+                vertical-scrollbar-policy: as-needed;
+                viewport-width: self.visible-width;
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: max(0px, parent.visible-width - 6px);
+                    for option[index] in root.options: Rectangle {
+                        height: 32px;
+                        background: index == root.current ? #eef4fd : option-touch.has-hover ? #f5f8fd : transparent;
+                        border-radius: UiRadius.control;
+                        Text {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            text: option; font-size: 12px; vertical-alignment: center;
+                            color: #22252b; overflow: elide;
+                        }
+                        option-touch := TouchArea { clicked => { root.pick(index); } }
+                    }
+                }
+            }
+            Text { text: root.create-label; font-size: 12px; color: #858c97; }
+            RoundedLineEdit {
+                height: 30px;
+                text <=> root.new-value;
+                accepted => { if root.new-value != "" { root.create(root.new-value); } }
+            }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                CompactButton { width: 76px; height: 28px; text: "Cancel"; clicked => { root.cancel(); } }
+                CompactButton {
+                    width: 76px; height: 28px; primary: true;
+                    text: root.create-label;
+                    clicked => { if root.new-value != "" { root.create(root.new-value); } }
+                }
+            }
+        }
+    }
+}
+
+component GroupManager inherits Rectangle {
+    in property <[string]> groups;
+    in property <string> create-label;
+    callback create(string);
+    callback rename(string, string);
+    callback remove(string);
+    callback close();
+
+    private property <string> target: "";
+    private property <string> input: "";
+    private property <string> new-name: "";
+
+    background: #14233b66;
+    TouchArea { }
+
+    DialogSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 380px; height: 364px;
+        VerticalLayout {
+            padding: 18px; spacing: 10px;
+            Text { text: ContactStrings.manage-groups; font-size: 14px; font-weight: 600; color: #22252b; }
+            if root.groups.length == 0: Text {
+                height: 30px; text: ContactStrings.create-group;
+                font-size: 11px; color: #9aa3b2; vertical-alignment: center;
+            }
+            ScrollView {
+                height: 150px;
+                vertical-scrollbar-policy: as-needed;
+                viewport-width: self.visible-width;
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: max(0px, parent.visible-width - 6px);
+                    for group[index] in root.groups: Rectangle {
+                        height: 30px;
+                        Text { x: 2px; width: parent.width - 80px; height: parent.height; text: group; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                        IconButton {
+                            x: parent.width - 62px; y: 2px; width: 26px; height: 26px;
+                            icon: FontAwesomeIcons.pen; icon-size: 11px;
+                            clicked => { root.target = group; root.input = group; }
+                        }
+                        IconButton {
+                            x: parent.width - 32px; y: 2px; width: 26px; height: 26px;
+                            icon: FontAwesomeIcons.trash-can; icon-size: 11px; danger: true;
+                            clicked => { root.remove(group); }
+                        }
+                    }
+                }
+            }
+            if root.target != "": RoundedLineEdit {
+                height: 28px;
+                text <=> root.input;
+                accepted => { if root.input != "" { root.rename(root.target, root.input); root.target = ""; } }
+            }
+            // Creating a group needs no device: an empty group lives in the
+            // local cache until the first device joins it.
+            HorizontalLayout {
+                spacing: 8px;
+                RoundedLineEdit {
+                    height: 30px;
+                    text <=> root.new-name;
+                    accepted => { if root.new-name != "" { root.create(root.new-name); root.new-name = ""; } }
+                }
+                CompactButton {
+                    width: 76px; height: 30px; primary: true;
+                    text: root.create-label;
+                    clicked => { if root.new-name != "" { root.create(root.new-name); root.new-name = ""; } }
+                }
+            }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                CompactButton { width: 76px; height: 28px; text: "OK"; clicked => { root.close(); } }
+            }
+        }
+    }
+}
+
+export component ContactsPanel inherits Rectangle {
+    in property <[ContactEntry]> entries;
+    in property <int> member-count: 0;
+    in property <int> visited-count: 0;
+    // Grid rows of each section, computed by the backend from the panel width so
+    // a section grows downwards instead of scrolling sideways.
+    in property <int> member-rows: 0;
+    in property <int> visited-rows: 0;
+    // The backend fits up to six cards into the width the window gives the panel,
+    // shrinking them slightly when six only fit at a narrower width.
+    in property <length> card-width: 196px;
+    in-out property <string> search;
+    in-out property <int> sort-index: 0;
+    in-out property <int> view-index: 0;
+    in property <[string]> group-labels;
+    // `assign-groups` starts with "Ungrouped" for the device picker, while
+    // `group-names` is the plain group list used by the group manager.
+    in property <[string]> assign-groups;
+    in property <[string]> group-names;
+    in-out property <int> group-index: 0;
+    // Header labels (already localized by the caller).
+    in property <string> heading;
+    in property <string> empty-title;
+    in property <string> empty-hint;
+
+    callback connect(string);
+    callback rename(string, string);
+    callback assign-group(string, string);
+    callback remove(string);
+    callback rename-group(string, string);
+    callback remove-group(string);
+    callback create-group(string);
+    // Reports the width the panel actually gets, so the card grid can be sized
+    // from the layout instead of from the window width.
+    callback resized(length);
+
+    private property <bool> menu-open: false;
+    private property <string> menu-id: "";
+    private property <string> menu-name: "";
+    private property <string> menu-group: "";
+    private property <length> menu-x: 0px;
+    private property <length> menu-y: 0px;
+    private property <int> dialog-index: -1; // 0 rename, 1 group, 2 remove, 3 details, 4 groups
+    private property <string> dialog-id: "";
+    private property <string> dialog-name: "";
+    private property <string> dialog-group: "";
+    private property <string> dialog-input: "";
+
+    public function open-menu(id: string, name: string, group: string, ax: length, ay: length) {
+        root.menu-id = id;
+        root.menu-name = name;
+        root.menu-group = group;
+        // Window coordinates become panel coordinates: the menu is drawn inside
+        // this panel, which itself sits at an offset in the window.
+        root.menu-x = ax - root.absolute-position.x;
+        root.menu-y = ay - root.absolute-position.y;
+        root.menu-open = true;
+    }
+
+    background: transparent;
+    changed width => { root.resized(root.width); }
+
+    Text {
+        x: 20px; y: 0px; height: 32px; width: parent.width - 40px;
+        text: root.heading;
+        font-size: 15px; font-weight: 600; color: #1f2228;
+        vertical-alignment: center; overflow: elide;
+    }
+
+    // Toolbar: search, sort, view toggle, group filter, group management.
+    RoundedLineEdit {
+        x: 20px; y: 38px; width: 210px; height: 30px;
+        text <=> root.search;
+        placeholder-text: ContactStrings.search-devices;
+    }
+    CompactComboBox {
+        x: 240px; y: 38px; width: 128px; height: 30px;
+        model: [ContactStrings.name, ContactStrings.last-online, ContactStrings.recently-added];
+        current-index <=> root.sort-index;
+    }
+    IconButton {
+        x: 376px; y: 38px; width: 30px; height: 30px;
+        icon: FontAwesomeIcons.table-cells; icon-size: 13px;
+        tooltip: ContactStrings.card-view;
+        // The body surface is drawn after the toolbar, so a tooltip below the
+        // button ends up hidden behind it.
+        tooltip-above: true;
+        normal-background: root.view-index == 0 ? #e8f2ff : transparent;
+        clicked => { root.view-index = 0; }
+    }
+    IconButton {
+        x: 410px; y: 38px; width: 30px; height: 30px;
+        icon: FontAwesomeIcons.list; icon-size: 13px;
+        tooltip: ContactStrings.list-view;
+        tooltip-above: true;
+        normal-background: root.view-index == 1 ? #e8f2ff : transparent;
+        clicked => { root.view-index = 1; }
+    }
+    IconButton {
+        x: 444px; y: 38px; width: 30px; height: 30px;
+        icon: FontAwesomeIcons.layer-group; icon-size: 13px;
+        tooltip: ContactStrings.manage-groups;
+        tooltip-above: true;
+        clicked => { root.dialog-index = 4; }
+    }
+    CompactComboBox {
+        x: parent.width - 20px - 155px; y: 38px; width: 155px; height: 30px;
+        model: root.group-labels;
+        current-index <=> root.group-index;
+    }
+
+    // Body.
+    body := FlatSurface {
+        x: 20px; y: 78px;
+        width: parent.width - 40px;
+        height: max(120px, parent.height - 88px);
+        background: root.entries.length == 0 ? transparent : #f5f7fb;
+        outline-enabled: root.entries.length > 0;
+        outline-color: UiSurface.edge;
+        border-radius: UiRadius.surface;
+        clip: true;
+
+        if root.entries.length == 0: Rectangle {
+            height: parent.height;
+            Rectangle {
+                x: 20px; y: 30px; width: 48px; height: 48px;
+                background: #f0f4fb; border-radius: UiRadius.surface;
+                Text {
+                    text: FontAwesomeIcons.display;
+                    font-family: "Font Awesome 6 Free"; font-weight: 900;
+                    font-size: 20px; color: #8297b9;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            Text {
+                x: 84px; y: 32px; width: parent.width - 104px; height: 24px;
+                text: root.empty-title; color: #2a2d33; font-size: 14px; font-weight: 600;
+            }
+            Text {
+                x: 84px; y: 62px; width: parent.width - 104px; height: 20px;
+                text: root.empty-hint; color: #858c97; font-size: 12px;
+            }
+        }
+
+        ScrollView {
+            visible: root.entries.length > 0;
+            x: 8px; y: 6px;
+            width: parent.width - 16px;
+            height: parent.height - 12px;
+            viewport-width: self.visible-width;
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
+
+            VerticalLayout {
+                width: max(0px, parent.visible-width - 8px);
+                spacing: 8px;
+                padding-bottom: 8px;
+
+                // Own devices. One text keeps the count next to its label
+                // instead of letting the layout center it.
+                Text {
+                    height: 22px;
+                    text: ContactStrings.my-devices + "  (" + root.member-count + ")";
+                    font-size: 12px; font-weight: 600; color: #5a6270;
+                    vertical-alignment: center;
+                }
+                if root.view-index == 0 && root.member-count > 0: Rectangle {
+                    height: root.member-rows * 132px + max(0px, (root.member-rows - 1) * 10px);
+                    for entry[i] in root.entries: ContactCard {
+                        visible: entry.section == 1;
+                        width: root.card-width;
+                        x: entry.column * (root.card-width + 10px);
+                        y: entry.row * 142px;
+                        entry: entry;
+                        primary() => { root.connect(entry.id); }
+                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, ax, ay); }
+                    }
+                }
+                if root.view-index == 1: VerticalLayout {
+                    spacing: 2px;
+                    for entry[i] in root.entries: ContactRow {
+                        visible: entry.section == 1;
+                        entry: entry;
+                        primary() => { root.connect(entry.id); }
+                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, ax, ay); }
+                    }
+                }
+
+                // Divider + previously connected devices.
+                Rectangle { height: 1px; background: #e3e8f1; }
+                Text {
+                    height: 22px;
+                    text: ContactStrings.visited-devices + "  (" + root.visited-count + ")";
+                    font-size: 12px; font-weight: 600; color: #5a6270;
+                    vertical-alignment: center;
+                }
+                if root.visited-count == 0: Text {
+                    height: 24px;
+                    text: root.empty-hint; font-size: 11px; color: #9aa3b2;
+                }
+                if root.visited-count > 0 && root.view-index == 0: Rectangle {
+                    height: root.visited-rows * 132px + max(0px, (root.visited-rows - 1) * 10px);
+                    for entry[i] in root.entries: ContactCard {
+                        visible: entry.section == 2;
+                        width: root.card-width;
+                        x: entry.column * (root.card-width + 10px);
+                        y: entry.row * 142px;
+                        entry: entry;
+                        primary() => { root.connect(entry.id); }
+                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, ax, ay); }
+                    }
+                }
+                if root.visited-count > 0 && root.view-index == 1: VerticalLayout {
+                    spacing: 2px;
+                    for entry[i] in root.entries: ContactRow {
+                        visible: entry.section == 2;
+                        entry: entry;
+                        primary() => { root.connect(entry.id); }
+                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, ax, ay); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Per-device action menu, anchored under the button that opened it.
+    if root.menu-open: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        TouchArea { clicked => { root.menu-open = false; } }
+        FlatSurface {
+            x: max(8px, min(root.menu-x - 190px, parent.width - 198px));
+            y: max(8px, min(root.menu-y, parent.height - 194px));
+            width: 190px; height: 186px;
+            background: white; border-radius: UiRadius.surface;
+            outline-color: UiSurface.edge;
+            Text {
+                x: 12px; y: 8px; width: parent.width - 24px; height: 20px;
+                text: root.menu-name; font-size: 12px; font-weight: 600; overflow: elide; color: #22252b;
+            }
+            Rectangle { x: 12px; y: 32px; width: parent.width - 24px; height: 1px; background: #edf0f5; }
+            // Details.
+            Text {
+                x: 12px; y: 40px; width: parent.width - 24px; height: 26px;
+                text: ContactStrings.device-details; font-size: 12px; color: #2a2d33;
+                vertical-alignment: center;
+            }
+            TouchArea { x: 0px; y: 38px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 3; } }
+            Text {
+                x: 12px; y: 68px; width: parent.width - 24px; height: 26px;
+                text: ContactStrings.name + "…"; font-size: 12px; color: #2a2d33;
+                vertical-alignment: center;
+            }
+            TouchArea { x: 0px; y: 66px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-input = root.menu-name; root.dialog-index = 0; } }
+            Text {
+                x: 12px; y: 96px; width: parent.width - 24px; height: 26px;
+                text: ContactStrings.group + "…"; font-size: 12px; color: #2a2d33;
+                vertical-alignment: center;
+            }
+            TouchArea { x: 0px; y: 94px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-group = root.menu-group; root.dialog-input = ""; root.dialog-index = 1; } }
+            Text {
+                x: 12px; y: 124px; width: parent.width - 24px; height: 26px;
+                text: ContactStrings.remove-contact; font-size: 12px; color: #c43d3d;
+                vertical-alignment: center;
+            }
+            TouchArea { x: 0px; y: 122px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 2; } }
+            Rectangle { x: 12px; y: 152px; width: parent.width - 24px; height: 1px; background: #edf0f5; }
+            Text {
+                x: 12px; y: 156px; width: parent.width - 24px; height: 24px;
+                text: ContactStrings.manage-groups; font-size: 12px; color: #2a2d33;
+                vertical-alignment: center;
+            }
+            TouchArea { x: 0px; y: 154px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-index = 4; } }
+        }
+    }
+
+    // Dialogs.
+    if root.dialog-index == 0: ContactDialog {
+        title: ContactStrings.name;
+        prompt: root.dialog-name;
+        value <=> root.dialog-input;
+        accept-label: "OK";
+        cancel() => { root.dialog-index = -1; }
+        accept() => { root.rename(root.dialog-id, root.dialog-input); root.dialog-index = -1; }
+    }
+    if root.dialog-index == 1: ContactGroupDialog {
+        title: ContactStrings.group;
+        options: root.assign-groups;
+        current: 0;
+        create-label: ContactStrings.create-group;
+        new-value <=> root.dialog-input;
+        pick(index) => {
+            root.assign-group(root.dialog-id, index == 0 ? "" : root.assign-groups[index]);
+            root.dialog-index = -1;
+        }
+        create(name) => {
+            root.create-group(name);
+            root.assign-group(root.dialog-id, name);
+            root.dialog-index = -1;
+        }
+        cancel() => { root.dialog-index = -1; }
+    }
+    if root.dialog-index == 2: ContactConfirm {
+        title: ContactStrings.remove-contact;
+        message: root.dialog-name + "\n" + ContactStrings.remove-contact-hint;
+        confirm() => { root.remove(root.dialog-id); root.dialog-index = -1; }
+        cancel() => { root.dialog-index = -1; }
+    }
+    if root.dialog-index == 3: ContactDetails {
+        name: root.dialog-name;
+        id: root.dialog-id;
+        close() => { root.dialog-index = -1; }
+    }
+    if root.dialog-index == 4: GroupManager {
+        groups: root.group-names;
+        create-label: ContactStrings.create-group;
+        create(name) => { root.create-group(name); }
+        rename(group, name) => { root.rename-group(group, name); }
+        remove(group) => { root.remove-group(group); }
+        close() => { root.dialog-index = -1; }
+    }
+}

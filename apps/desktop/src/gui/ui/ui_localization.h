@@ -21,6 +21,28 @@ inline slint::SharedString Text(const std::string& value) {
 }
 
 template <typename Component>
+void ApplyContactStrings(const Component& component, int language_index) {
+  const int language = localization::detail::ClampLanguageIndex(language_index);
+  auto& strings = component->template global<ui::ContactStrings>();
+  strings.set_my_devices(Text(localization::my_devices[language]));
+  strings.set_visited_devices(Text(localization::visited_devices[language]));
+  strings.set_this_device(Text(localization::this_device[language]));
+  strings.set_search_devices(Text(localization::search_devices[language]));
+  strings.set_group(Text(localization::group[language]));
+  strings.set_manage_groups(Text(localization::manage_groups[language]));
+  strings.set_last_online(Text(localization::last_online[language]));
+  strings.set_recently_added(Text(localization::recently_added[language]));
+  strings.set_card_view(Text(localization::card_view[language]));
+  strings.set_list_view(Text(localization::list_view[language]));
+  strings.set_device_details(Text(localization::device_details[language]));
+  strings.set_remove_contact(Text(localization::remove_contact[language]));
+  strings.set_remove_contact_hint(
+      Text(localization::remove_contact_hint[language]));
+  strings.set_name(Text(localization::contacts_name[language]));
+  strings.set_create_group(Text(localization::Literal("新建分组（可选）", language)));
+}
+
+template <typename Component>
 void ApplyServerStrings(const Component& component, int language_index) {
   const int language = localization::detail::ClampLanguageIndex(language_index);
   auto& strings = component->template global<ui::ServerStrings>();
@@ -122,6 +144,10 @@ inline int ApplyMainWindowStrings(
   strings.set_remote_desktop(Text(localization::remote_desktop[language]));
   strings.set_recent_connections(
       Text(localization::recent_connections[language]));
+  strings.set_contacts(Text(localization::contacts[language]));
+  strings.set_contacts_empty(Text(localization::contacts_empty[language]));
+  strings.set_contacts_empty_hint(
+      Text(localization::contacts_empty_hint[language]));
   strings.set_local_id(Text(localization::local_id[language]));
   strings.set_device_name(Text(localization::device_name[language]));
   strings.set_remote_id(Text(localization::remote_id[language]));

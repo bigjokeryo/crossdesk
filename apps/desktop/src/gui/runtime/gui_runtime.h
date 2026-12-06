@@ -13,6 +13,8 @@
 #include <deque>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 
 #include "desktop_automation.h"
@@ -109,6 +111,34 @@ class GuiRuntime : protected gui_detail::GuiState {
   DeviceLogin::CaptchaStatus CaptchaStatus();
   bool CompleteDeviceCaptcha(const std::string& ticket);
   void CancelDeviceCaptcha();
+  // Address book delivered by the self-hosted server account. The UI thread
+  // polls the snapshot with its revision and applies each revision once.
+  std::vector<DeviceLogin::AccountContact> AccountContacts(
+      std::string* account, std::uint64_t* revision);
+  // Asks the signaling server for the current address book (contacts_sync).
+  // Requests are throttled to one per signaling connection until a reply or a
+  // reconnect arrives.
+  bool RequestContactSync();
+  // Renames one address book entry and optionally moves it to a group
+  // (update_contact). A missing group leaves the membership untouched; an empty
+  // string clears it. Used to give this device a friendly default name on its
+  // first login instead of the numeric id.
+  bool UpdateContact(const std::string& device_id,
+                     const std::optional<std::string>& alias,
+                     const std::optional<std::string>& group = std::nullopt);
+  // Drops a previously connected device from this account's address book
+  // (delete_contact). Devices of the account itself are managed with
+  // RevokeDevice() instead.
+  bool DeleteContact(const std::string& device_id);
+  // Revokes a device of the account: the server unbinds it, drops the address
+  // book row and closes its signaling connection so it must sign in and pass
+  // the slide puzzle again.
+  bool RevokeDevice(const std::string& device_id);
+  // Devices that share this client's server account. The signal server skips
+  // the target's connection password for them, so the client must not prompt
+  // for one up front.
+  void SetAccountMemberDevices(std::set<std::string> device_ids);
+  bool IsAccountMemberDevice(const std::string& device_id) const;
   // Called only on the owning GUI/host thread. A managed frontend may keep
   // its local IPC proxy but must not start independent ID viewer peers.
   bool IdConnectionsAllowed() const;
@@ -153,6 +183,8 @@ class GuiRuntime : protected gui_detail::GuiState {
   std::chrono::steady_clock::time_point microphone_reply_deadline_{};
   bool microphone_capture_started_ = false;
   std::mutex incoming_microphone_mutex_;
+  mutable std::mutex account_members_mutex_;
+  std::set<std::string> account_member_devices_;
   VirtualMicrophone virtual_microphone_;
   std::string incoming_microphone_controller_;
   uint32_t incoming_microphone_request_ = 0;
@@ -375,6 +407,7 @@ class GuiRuntime : protected gui_detail::GuiState {
   KeyboardController keyboard_;
   RemoteInputDispatcher remote_input_;
   std::shared_ptr<PeerEventHandler> peer_events_;
+  bool contact_sync_requested_ = false;
   // Wakes the UI thread so a decoded frame is presented immediately instead of
   // waiting for the next fallback timer tick. Set once by the application shell
   // (macOS uses its display scheduler, other platforms post to the Slint event

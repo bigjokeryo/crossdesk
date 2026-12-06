@@ -340,6 +340,134 @@ void GuiRuntime::CancelDeviceCaptcha() {
   if (events) events->Login().CancelCaptcha();
 }
 
+std::vector<DeviceLogin::AccountContact> GuiRuntime::AccountContacts(
+    std::string* account, std::uint64_t* revision) {
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    events = peer_events_;
+  }
+  if (!events) return {};
+  const auto& login = events->Login();
+  if (account) *account = login.AccountName();
+  if (revision) *revision = login.ContactsRevision();
+  return login.AccountContacts();
+}
+
+bool GuiRuntime::RequestContactSync() {
+  MiniRtcPeerPtr* peer = nullptr;
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    if (contact_sync_requested_) return false;
+    peer = peer_;
+    events = peer_events_;
+    if (peer && events && events->Login().Pending() == false) {
+      contact_sync_requested_ = true;
+    }
+  }
+  if (!contact_sync_requested_ || !peer || !events) return false;
+  static constexpr char kRequest[] = "{\"type\":\"contacts_sync\"}";
+  const int result =
+      PeerSendSignalMessage(peer, kRequest, sizeof(kRequest) - 1);
+  if (result != 0) {
+    std::unique_lock lock(remote_sessions_mutex_);
+    contact_sync_requested_ = false;
+    LOG_WARN("Could not request the account contacts: result={}", result);
+    return false;
+  }
+  return true;
+}
+
+bool GuiRuntime::UpdateContact(const std::string& device_id,
+                               const std::optional<std::string>& alias,
+                               const std::optional<std::string>& group) {
+  if (device_id.empty() || (!alias && !group)) return false;
+  MiniRtcPeerPtr* peer = nullptr;
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    peer = peer_;
+    events = peer_events_;
+    // The signaling server only accepts address book edits from a connection
+    // that finished its device login.
+    if (!peer || !events || events->Login().Pending()) return false;
+  }
+  nlohmann::json message{{"type", "update_contact"},
+                         {"device_id", device_id}};
+  // The server treats a missing field as "leave it alone" and an empty string
+  // as "clear it", so only fields the caller wants to touch are sent.
+  if (alias) message["alias"] = *alias;
+  if (group) message["group"] = *group;
+  const std::string payload = message.dump();
+  const int result = PeerSendSignalMessage(peer, payload.data(), payload.size());
+  if (result != 0) {
+    LOG_WARN("Could not rename address book entry {}: result={}", device_id,
+             result);
+    return false;
+  }
+  LOG_INFO("Address book update sent for {}: alias={} group={}", device_id,
+           alias ? *alias : std::string("<unchanged>"),
+           group ? *group : std::string("<unchanged>"));
+  return true;
+}
+
+bool GuiRuntime::DeleteContact(const std::string& device_id) {
+  if (device_id.empty()) return false;
+  MiniRtcPeerPtr* peer = nullptr;
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    peer = peer_;
+    events = peer_events_;
+    if (!peer || !events || events->Login().Pending()) return false;
+  }
+  const nlohmann::json message{{"type", "delete_contact"},
+                               {"device_id", device_id}};
+  const std::string payload = message.dump();
+  const int result = PeerSendSignalMessage(peer, payload.data(), payload.size());
+  if (result != 0) {
+    LOG_WARN("Could not remove address book entry {}: result={}", device_id,
+             result);
+    return false;
+  }
+  LOG_INFO("Address book removal sent for {}", device_id);
+  return true;
+}
+
+bool GuiRuntime::RevokeDevice(const std::string& device_id) {
+  if (device_id.empty()) return false;
+  MiniRtcPeerPtr* peer = nullptr;
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    peer = peer_;
+    events = peer_events_;
+    if (!peer || !events || events->Login().Pending()) return false;
+  }
+  const nlohmann::json message{{"type", "revoke_device"},
+                               {"device_id", device_id}};
+  const std::string payload = message.dump();
+  const int result = PeerSendSignalMessage(peer, payload.data(), payload.size());
+  if (result != 0) {
+    LOG_WARN("Could not revoke device {}: result={}", device_id, result);
+    return false;
+  }
+  LOG_INFO("Device revocation sent for {}", device_id);
+  return true;
+}
+
+void GuiRuntime::SetAccountMemberDevices(std::set<std::string> device_ids) {
+  std::lock_guard lock(account_members_mutex_);
+  account_member_devices_ = std::move(device_ids);
+}
+
+bool GuiRuntime::IsAccountMemberDevice(const std::string& device_id) const {
+  if (device_id.empty()) return false;
+  std::lock_guard lock(account_members_mutex_);
+  return account_member_devices_.count(device_id) != 0;
+}
+
 int GuiRuntime::CreateConnectionPeer() {
   // The managed frontend peer is a local IPC proxy and never calls MiniRtcInit.
   if (!managed_host_frontend_ && !IdConnectionsAllowed()) return 0;
@@ -350,6 +478,7 @@ int GuiRuntime::CreateConnectionPeer() {
     // The ID signaling login is the only one that can surface the slide puzzle.
     peer_events_ = std::make_shared<PeerEventHandler>(*this,
         unattended_host_ ? nullptr : thumbnail_, true);
+    contact_sync_requested_ = false;
   }
   // The login exchange hook injects the self-hosted server credentials into
   // the signaling login JSON.

@@ -20,6 +20,7 @@
 
 #include "application/signal_connection_indicator.h"
 #include "rendering/video_geometry.h"
+#include "runtime/account_contacts_cache.h"
 #include "runtime/cursor_state_provider.h"
 #include "runtime/gui_runtime.h"
 #include "runtime/server_trust.h"
@@ -93,6 +94,21 @@ private:
   void RestoreWindowGeometry(bool before_show = false,
                              bool gallery_window = false);
   void SyncGallery();
+  // Mirrors the self-hosted server address book into the wall. Runs before
+  // SyncGallery() so a revision change lands in the same frame.
+  void SyncAccountContacts();
+  // Projects the address book into the dedicated contacts panel: search, group
+  // filter, ordering and the two sections are applied here so Slint only draws.
+  void SyncContactPanel();
+  // Gives this device its OS name in the address book on the first login that
+  // delivered an unnamed self entry, so other clients do not show the id.
+  void NameThisDeviceInAddressBook();
+  // True while the account address book, rather than the local history, should
+  // supply the "Recent connections" panel.
+  bool AccountContactsMode() const;
+  // The bare 9-digit id of this device; ActiveIdentity() also carries the
+  // password suffix used by the signaling login.
+  std::string SelfDeviceId() const;
   void GalleryAction(const std::string& action, const std::string& value,
                      bool gallery_window = true);
   bool AddGalleryDevice(const std::string& id, const std::string& password,
@@ -212,6 +228,45 @@ private:
   bool captcha_suppressed_ = false;
   // Connection request parked while the device login waited for the puzzle.
   std::optional<std::string> captcha_pending_connect_;
+  // Address book of the self-hosted server account, mirrored into the wall.
+  std::unique_ptr<AccountContactsCache> account_contacts_cache_;
+  std::vector<DeviceLogin::AccountContact> account_contacts_;
+  std::unordered_map<std::string, DeviceLogin::AccountContact>
+      account_contact_index_;
+  std::uint64_t account_contacts_revision_ = 0;
+  std::string account_contacts_server_;
+  std::string account_contacts_account_;
+  // Empty groups created in the panel. The server only stores a group on a
+  // device, so these live in the cache file next to the book.
+  std::vector<std::string> account_contact_groups_;
+  std::chrono::steady_clock::time_point next_contact_sync_time_{};
+  // Signature of the last contacts panel model, to skip rebuilding it when
+  // neither the book nor the filter changed.
+  std::string contact_panel_signature_;
+  // Applies an edit made in the panel to the mirrored book and its cache.
+  void UpdateAccountContactLocally(
+      const std::string& device_id, const std::optional<std::string>& alias,
+      const std::optional<std::string>& group);
+  // Drops one entry from the mirrored book and the cache after the server
+  // accepted the removal or revocation.
+  void RemoveAccountContactLocally(const std::string& device_id);
+  // Renames every entry in one group; the server has no group rename message.
+  void RenameAccountContactsGroup(const std::string& from,
+                                  const std::string& to);
+  // Creates an empty group the user can then fill from the device menu.
+  bool CreateContactGroup(const std::string& name);
+  // Renames every device of one group back to the ungrouped state and drops the
+  // group itself.
+  void RemoveAccountContactsGroup(const std::string& group);
+  // Persists the book plus the local empty groups.
+  void SaveAccountContactsCache();
+  // Returns the contact of a device, or nullptr for ids the server did not list.
+  const DeviceLogin::AccountContact* FindAccountContact(
+      const std::string& id) const;
+  // Applies one address book snapshot: indexes it and enrolls account members on
+  // the wall, skipping locally removed devices and this machine.
+  void ApplyAccountContacts(
+      const std::vector<DeviceLogin::AccountContact>& contacts);
   // Set while the solved puzzle ticket is being handed to the persistent host.
   bool captcha_ticket_pending_ = false;
   // Self-hosted servers sign their own certificates. The SYSTEM host can only

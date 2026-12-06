@@ -55,6 +55,7 @@
 #include "filesystem_utf8.h"
 #include "localization.h"
 #include "platform.h"
+#include "version_label.h"
 #ifndef __OHOS__
 #include "platform/instance_activation.h"
 #endif
@@ -63,6 +64,7 @@
 #include "rendering/video_geometry.h"
 #include "rendering/video_frame_diagnostics.h"
 #include "runtime/privacy_control_state.h"
+#include "runtime/address_book_naming.h"
 #include "runtime/captcha_client.h"
 #if _WIN32
 #include <windows.h>
@@ -1418,7 +1420,7 @@ int GuiApplication::Run(bool login_launch) {
   StartMacPermissionMigration(false);
 #endif
 
-  LOG_INFO("CrossDesk version: {} (Slint UI)", CROSSDESK_VERSION);
+  LOG_INFO("CrossDesk version: {} (Slint UI)", crossdesk::VersionLabel());
 
   strncpy(signal_server_ip_self_, config_center_->GetSignalServerHost().c_str(),
           sizeof(signal_server_ip_self_) - 1);
@@ -2326,6 +2328,56 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   });
   main->on_recent_connect(
       [this](slint::SharedString id) { ConnectFromUi(std::string(id)); });
+  main->on_contact_connect(
+      [this](slint::SharedString id) { ConnectFromUi(std::string(id)); });
+  main->on_contact_rename([this](slint::SharedString id, slint::SharedString name) {
+    const std::string device_id(id);
+    const std::string alias = Trim(std::string(name));
+    if (alias.empty() || device_id == SelfDeviceId()) {
+      if (alias.empty()) return;
+    }
+    if (!UpdateContact(device_id, alias)) return;
+    UpdateAccountContactLocally(device_id, alias, std::nullopt);
+  });
+  main->on_contact_assign_group(
+      [this](slint::SharedString id, slint::SharedString group) {
+        const std::string device_id(id);
+        const auto* contact = FindAccountContact(device_id);
+        if (!contact) return;
+        const std::string name = Trim(std::string(group));
+        const std::optional<std::string> alias =
+            contact->alias.empty() ? std::nullopt
+                                   : std::optional<std::string>(contact->alias);
+        if (!UpdateContact(device_id, alias, name)) return;
+        UpdateAccountContactLocally(device_id, std::nullopt, name);
+      });
+  main->on_contact_remove([this](slint::SharedString id) {
+    const std::string device_id(id);
+    if (device_id == SelfDeviceId()) return;
+    const auto* contact = FindAccountContact(device_id);
+    if (!contact) return;
+    const bool member = contact->relation == "member";
+    // Members of the account are unbound by revoke_device, which also drops
+    // their signaling connection; previously connected devices only lose their
+    // address book row.
+    if (member ? !RevokeDevice(device_id) : !DeleteContact(device_id)) return;
+    RemoveAccountContactLocally(device_id);
+  });
+  main->on_contact_rename_group(
+      [this](slint::SharedString from, slint::SharedString to) {
+        const std::string group = Trim(std::string(to));
+        if (group.empty()) {
+          RemoveAccountContactsGroup(std::string(from));
+        } else {
+          RenameAccountContactsGroup(std::string(from), group);
+        }
+      });
+  main->on_contact_remove_group([this](slint::SharedString group) {
+    RemoveAccountContactsGroup(std::string(group));
+  });
+  main->on_contact_create_group([this](slint::SharedString name) {
+    CreateContactGroup(std::string(name));
+  });
   main->on_recent_disconnect([this](slint::SharedString id) {
     const std::string remote_id(id);
     if (auto props = FindRemoteSession(remote_id);
@@ -3324,6 +3376,8 @@ void GuiApplication::Tick() {
   CloseDisconnectedSessions();
   UpdateLocalization();
   SyncMainWindow();
+  SyncAccountContacts();
+  SyncContactPanel();
   SyncGallery();
   SyncConnectionDialog();
   SyncCaptchaDialog();
@@ -3918,9 +3972,11 @@ void GuiApplication::UpdateLocalization() {
 #endif
   about::SetInstalledReleaseNotes(ui_->main, locale);
   ui_localization::ApplyMainWindowStrings(ui_->main, language);
+  ui_localization::ApplyContactStrings(ui_->main, language);
   ui_localization::ApplyServerStrings(ui_->main, language);
   ui_localization::ApplyStreamWindowStrings(ui_->main, language);
   ui_localization::ApplyMainWindowStrings(ui_->wall, language);
+  ui_localization::ApplyContactStrings(ui_->wall, language);
   ui_localization::ApplyStreamWindowStrings(ui_->wall, language);
   for (auto& [_, view] : ui_->streams)
     ui_localization::ApplyStreamWindowStrings(view.window, language);
@@ -4130,7 +4186,7 @@ void GuiApplication::SyncMainWindow() {
         main->set_update_check_status(ui::UpdateCheckStatus::Failed);
         break;
     }
-    main->set_current_version(CROSSDESK_VERSION);
+    main->set_current_version(slint::SharedString(crossdesk::VersionLabel()));
     main->set_latest_version(UiText(latest_version_));
     main->set_release_name(UiText(release_name_));
     main->set_release_date(UiText(release_date_));
@@ -4151,6 +4207,12 @@ void GuiApplication::SyncMainWindow() {
       tr_group("未分组")};
   const bool lan_mode = ui_->main->get_lan_mode();
   const bool incoming = ui_->main->get_recent_incoming();
+  // A signed-in self-hosted account turns this panel into the address book the
+  // server maintains, so devices saved on the account show up even when this
+  // machine never connected to them.
+  const bool contacts_mode = !lan_mode && !incoming && AccountContactsMode();
+  if (ui_->main->get_recent_has_contacts() != contacts_mode)
+    ui_->main->set_recent_has_contacts(contacts_mode);
   int recent_group_index = 0;
   if (!lan_mode && ui_->recent_group_filter) {
     if (ui_->recent_group_filter->empty()) recent_group_index = 1;
@@ -4162,6 +4224,17 @@ void GuiApplication::SyncMainWindow() {
     }
   }
   ui_->recent_filter_groups = ui_->gallery.groups;
+  if (contacts_mode) {
+    // Contacts may carry groups the wall never saw (for example groups only
+    // used by devices visited from another machine), so offer them too.
+    for (const auto& contact : account_contacts_) {
+      if (contact.group.empty()) continue;
+      if (std::find(ui_->recent_filter_groups.begin(),
+                    ui_->recent_filter_groups.end(),
+                    contact.group) == ui_->recent_filter_groups.end())
+        ui_->recent_filter_groups.push_back(contact.group);
+    }
+  }
   for (const auto& group : ui_->recent_filter_groups)
     recent_groups.push_back(UiText(group));
   const auto old_recent_groups = ui_->main->get_recent_groups();
@@ -4218,24 +4291,32 @@ void GuiApplication::SyncMainWindow() {
   std::ostringstream signature_builder;
   signature_builder << save_previews << '\n'
                     << preview_size.width << ':' << preview_size.height << '\n'
-                    << lan_mode << ':' << incoming << '\n'
+                    << lan_mode << ':' << incoming << ':' << contacts_mode << '\n'
                     << bool(ui_->recent_group_filter) << '\0'
                     << ui_->recent_group_filter.value_or("") << '\n';
-  for (const auto& [key, connection] : recent_connections_) {
-    if (!matches_view(connection)) continue;
-    signature_builder << key << '\0' << connection.remote_id << '\0'
-                      << connection.lan.address << ':' << connection.lan.port << '\0'
-                      << connection.remote_host_name << '\0'
-                      << static_cast<int>(connection.platform) << '\0'
-                      << settings_.RecentConnectionDisplayName(connection) << '\0';
-    if (incoming) {
-      signature_builder << connection.controller_id << '\0' << connection.connected_at << '\n';
-      continue;
+  if (contacts_mode) {
+    for (const auto& contact : account_contacts_) {
+      signature_builder << contact.device_id << '\0' << contact.alias << '\0'
+                        << contact.group << '\0' << contact.online << '\0'
+                        << contact.relation << '\0' << contact.last_connected_at << '\n';
     }
-    signature_builder << group_labels[connection.remote_id] << '\0'
-                      << device_presence_cache_.IsOnline(connection.remote_id)
-                      << '\0' << is_connected(connection.remote_id)
-                      << '\n';
+  } else {
+    for (const auto& [key, connection] : recent_connections_) {
+      if (!matches_view(connection)) continue;
+      signature_builder << key << '\0' << connection.remote_id << '\0'
+                        << connection.lan.address << ':' << connection.lan.port << '\0'
+                        << connection.remote_host_name << '\0'
+                        << static_cast<int>(connection.platform) << '\0'
+                        << settings_.RecentConnectionDisplayName(connection) << '\0';
+      if (incoming) {
+        signature_builder << connection.controller_id << '\0' << connection.connected_at << '\n';
+        continue;
+      }
+      signature_builder << group_labels[connection.remote_id] << '\0'
+                        << device_presence_cache_.IsOnline(connection.remote_id)
+                        << '\0' << is_connected(connection.remote_id)
+                        << '\n';
+    }
   }
   const std::string signature = signature_builder.str();
   if (ui_->recent_model_signature == signature) {
@@ -4244,59 +4325,97 @@ void GuiApplication::SyncMainWindow() {
   ui_->recent_model_signature = signature;
 
   std::vector<ui::RecentConnection> model;
-  model.reserve(recent_connections_.size());
-  for (const auto& [_, connection] : recent_connections_) {
-    if (!matches_view(connection)) continue;
-    // Slint-generated scalar fields have no defaults. With no image,
-    // has_thumbnail must remain false so the remote platform is rendered.
-    ui::RecentConnection item{};
-    item.remote_id = UiText(connection.remote_id);
-    item.host_name = UiText(connection.remote_host_name);
-    item.display_name = UiText(settings_.RecentConnectionDisplayName(connection));
-    item.platform = UiText(HostPlatformName(connection.platform));
-    item.lan = lan_mode;
-    item.incoming = incoming;
-    if (incoming) {
-      item.source = UiText(connection.controller_id);
-      item.last_connected = LocalDateTime(connection.connected_at);
+  if (contacts_mode) {
+    // The server already orders members first, then by last connection, so the
+    // address book order is kept as delivered.
+    model.reserve(account_contacts_.size());
+    for (const auto& contact : account_contacts_) {
+      if (!gallery::Workspace::ValidMemberId(contact.device_id)) continue;
+      if (ui_->recent_group_filter) {
+        const bool ungrouped = ui_->recent_group_filter->empty();
+        if (ungrouped ? !contact.group.empty()
+                      : contact.group != *ui_->recent_group_filter)
+          continue;
+      }
+      ui::RecentConnection item{};
+      item.remote_id = UiText(contact.device_id);
+      item.display_name =
+          UiText(contact.alias.empty() ? contact.device_id : contact.alias);
+      item.host_name = item.display_name;
+      item.group_names = UiText(contact.group);
+      // Live presence is authoritative; the address book snapshot only fills
+      // in devices the server has not reported on yet. This device itself is
+      // online as soon as the signaling connection is up.
+      item.online =
+          contact.device_id == SelfDeviceId()
+              ? signal_connected_.load()
+              : device_presence_cache_.GetOnline(contact.device_id)
+                    .value_or(contact.online);
+      item.connected = is_connected(contact.device_id);
+      item.contact = true;
+      item.source = UiText(contact.device_id);
+      const auto history = std::find_if(
+          recent_connections_.begin(), recent_connections_.end(),
+          [&](const auto& entry) { return entry.second.remote_id == contact.device_id; });
+      if (history != recent_connections_.end())
+        item.platform = UiText(HostPlatformName(history->second.platform));
       model.push_back(std::move(item));
-      continue;
     }
-    item.group_names = UiText(group_labels[connection.remote_id]);
-    if (item.lan)
-      item.endpoint = UiText(lan::FormatEndpoint(connection.lan.address,
-                                                 connection.lan.port));
-    item.online =
-        !item.lan && device_presence_cache_.IsOnline(connection.remote_id);
-    item.connected = is_connected(connection.remote_id);
-    if (save_previews && !connection.image_path.empty()) {
-      const auto path = connection.image_path.string();
-      auto cached = ui_->recent_preview_images.find(path);
-      if (cached == ui_->recent_preview_images.end()) {
-        std::vector<unsigned char> rgba;
-        int image_width = 0, image_height = 0;
-        if (thumbnail_->DecodeImage(connection.image_path, preview_size.width,
-                                    preview_size.height, &rgba, &image_width,
-                                    &image_height)) {
-          slint::SharedPixelBuffer<slint::Rgba8Pixel> pixels(image_width,
-                                                           image_height);
-          std::memcpy(pixels.begin(), rgba.data(), rgba.size());
-          cached = ui_->recent_preview_images.emplace(
-              path, slint::Image(std::move(pixels))).first;
+  } else {
+    model.reserve(recent_connections_.size());
+    for (const auto& [_, connection] : recent_connections_) {
+      if (!matches_view(connection)) continue;
+      // Slint-generated scalar fields have no defaults. With no image,
+      // has_thumbnail must remain false so the remote platform is rendered.
+      ui::RecentConnection item{};
+      item.remote_id = UiText(connection.remote_id);
+      item.host_name = UiText(connection.remote_host_name);
+      item.display_name = UiText(settings_.RecentConnectionDisplayName(connection));
+      item.platform = UiText(HostPlatformName(connection.platform));
+      item.lan = lan_mode;
+      item.incoming = incoming;
+      if (incoming) {
+        item.source = UiText(connection.controller_id);
+        item.last_connected = LocalDateTime(connection.connected_at);
+        model.push_back(std::move(item));
+        continue;
+      }
+      item.group_names = UiText(group_labels[connection.remote_id]);
+      if (item.lan)
+        item.endpoint = UiText(lan::FormatEndpoint(connection.lan.address,
+                                                   connection.lan.port));
+      item.online =
+          !item.lan && device_presence_cache_.IsOnline(connection.remote_id);
+      item.connected = is_connected(connection.remote_id);
+      if (save_previews && !connection.image_path.empty()) {
+        const auto path = connection.image_path.string();
+        auto cached = ui_->recent_preview_images.find(path);
+        if (cached == ui_->recent_preview_images.end()) {
+          std::vector<unsigned char> rgba;
+          int image_width = 0, image_height = 0;
+          if (thumbnail_->DecodeImage(connection.image_path, preview_size.width,
+                                      preview_size.height, &rgba, &image_width,
+                                      &image_height)) {
+            slint::SharedPixelBuffer<slint::Rgba8Pixel> pixels(image_width,
+                                                             image_height);
+            std::memcpy(pixels.begin(), rgba.data(), rgba.size());
+            cached = ui_->recent_preview_images.emplace(
+                path, slint::Image(std::move(pixels))).first;
+          }
+        }
+        if (cached != ui_->recent_preview_images.end()) {
+          item.thumbnail = cached->second;
+          item.has_thumbnail = true;
         }
       }
-      if (cached != ui_->recent_preview_images.end()) {
-        item.thumbnail = cached->second;
-        item.has_thumbnail = true;
-      }
+      model.push_back(std::move(item));
     }
-    model.push_back(std::move(item));
+    // LoadThumbnail already orders connections by last update time. Keep that
+    // order within each presence group while placing online devices first.
+    std::stable_partition(
+        model.begin(), model.end(),
+        [](const ui::RecentConnection& connection) { return connection.online; });
   }
-  // LoadThumbnail already orders connections by last update time. Keep that
-  // order within each presence group while placing online devices first.
-  std::stable_partition(
-      model.begin(), model.end(),
-      [](const ui::RecentConnection& connection) { return connection.online; });
   ui_->recent_model->set_vector(std::move(model));
 }
 
@@ -6532,6 +6651,479 @@ void GuiApplication::LoadHistoryWorkspace() {
   gallery::Workspace shared;
   if (shared.Load(std::filesystem::path(cache_path_) / "deskhub.json"))
     ui_->gallery.stream_settings = shared.stream_settings;
+  // The server addresses account devices by the same ids the wall uses, so the
+  // last delivered address book fills the wall before the signaling login
+  // completes instead of flashing an empty page.
+  account_contacts_cache_ = std::make_unique<AccountContactsCache>(
+      std::filesystem::path(cache_path_) / "account_contacts.json");
+  if (config_center_->IsSelfHosted() &&
+      !config_center_->GetServerAccountUsername().empty()) {
+    const std::string server = config_center_->GetSignalServerHost() + ":" +
+                               std::to_string(config_center_->GetSignalServerPort());
+    const std::string account = config_center_->GetServerAccountUsername();
+    std::vector<DeviceLogin::AccountContact> cached;
+    std::string cached_server, cached_account;
+    std::vector<std::string> cached_groups;
+    if (account_contacts_cache_->Load(&cached, &cached_account,
+                                      &cached_server, &cached_groups) &&
+        cached_server == server && cached_account == account) {
+      account_contacts_server_ = cached_server;
+      account_contacts_account_ = cached_account;
+      account_contact_groups_ = std::move(cached_groups);
+      ApplyAccountContacts(cached);
+    }
+  }
+}
+
+const DeviceLogin::AccountContact* GuiApplication::FindAccountContact(
+    const std::string& id) const {
+  const auto it = account_contact_index_.find(id);
+  return it == account_contact_index_.end() ? nullptr : &it->second;
+}
+
+void GuiApplication::ApplyAccountContacts(
+    const std::vector<DeviceLogin::AccountContact>& contacts) {
+  account_contacts_ = contacts;
+  account_contact_index_.clear();
+  std::set<std::string> account_members;
+  for (const auto& contact : contacts) {
+    account_contact_index_[contact.device_id] = contact;
+    // The signal server skips the target's connection password for devices
+    // bound to the same account; remembering them keeps the client from
+    // prompting before the join has even been attempted.
+    if (contact.relation == "member") account_members.insert(contact.device_id);
+  }
+  SetAccountMemberDevices(std::move(account_members));
+  if (!ui_) return;
+  const std::string self = SelfDeviceId();
+  bool changed = false;
+  for (const auto& contact : contacts) {
+    // Visited devices only appeared in this account's connection history, so
+    // they stay out of the wall and remain a suggestion in the picker. The
+    // member devices of the account are the address book the user expects to
+    // see after connecting.
+    if (contact.relation != "member") continue;
+    if (contact.device_id.empty()) continue;
+    if (contact.device_id == self) {
+      // This device is its own address book entry; an older build added it to
+      // the wall because it compared against "id@password", so drop it.
+      if (ui_->gallery.Contains(contact.device_id)) {
+        ui_->gallery.Remove(contact.device_id, "");
+        changed = true;
+      }
+      continue;
+    }
+    if (ui_->gallery.Contains(contact.device_id)) continue;
+    if (ui_->gallery.hidden_contacts.count(contact.device_id)) continue;
+    if (ui_->gallery.Add(contact.device_id, contact.group)) {
+      changed = true;
+      LOG_INFO("Address book member {} joins the DeskHub wall", contact.device_id);
+    }
+  }
+  if (changed) {
+    if (!ui_->gallery.Save(ui_->gallery_path))
+      LOG_WARN("Could not save the DeskHub wall after the address book merge");
+    ui_->gallery_synced = {};
+  }
+}
+
+void GuiApplication::SyncAccountContacts() {
+  if (!config_center_->IsSelfHosted()) return;
+  const std::string account = config_center_->GetServerAccountUsername();
+  if (account.empty()) return;
+  std::string login_account;
+  std::uint64_t revision = 0;
+  const auto contacts = AccountContacts(&login_account, &revision);
+  // A fresh signaling connection starts a new device login with an empty
+  // revision. Applying that empty list would wipe the wall and the cache, so
+  // ask the server for the address book instead. The login can take a while,
+  // and the server rejects the request meanwhile, so retry slowly.
+  if (revision == 0) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_contact_sync_time_) return;
+    next_contact_sync_time_ = now + std::chrono::seconds(2);
+    RequestContactSync();
+    return;
+  }
+  if (revision != account_contacts_revision_) {
+    account_contacts_revision_ = revision;
+    account_contacts_account_ = login_account.empty() ? account : login_account;
+    account_contacts_server_ = config_center_->GetSignalServerHost() + ":" +
+                               std::to_string(config_center_->GetSignalServerPort());
+    LOG_INFO("Address book refreshed: {} entries for account {}",
+             static_cast<int>(contacts.size()), account_contacts_account_);
+    ApplyAccountContacts(contacts);
+    if (account_contacts_cache_ && !account_contacts_account_.empty())
+      SaveAccountContactsCache();
+    // The login reply is the first point where this device's own entry is
+    // known; name it before the panel renders the numeric id.
+    NameThisDeviceInAddressBook();
+    return;
+  }
+  // The connect-time login already delivered a fresh list. Ask again over the
+  // open signaling connection so devices that joined meanwhile show up. The
+  // server only answers once per round trip, so keep the cadence low; earlier
+  // builds hammered it every frame while the login was still pending.
+  const auto now = std::chrono::steady_clock::now();
+  if (now < next_contact_sync_time_) return;
+  next_contact_sync_time_ = now +
+      std::chrono::seconds(RequestContactSync() ? 10 : 3);
+}
+
+bool GuiApplication::AccountContactsMode() const {
+  return config_center_->IsSelfHosted() &&
+         !account_contacts_account_.empty() &&
+         account_contacts_account_ == config_center_->GetServerAccountUsername();
+}
+
+void GuiApplication::SyncContactPanel() {
+  if (!ui_) return;
+  const bool contacts_mode = AccountContactsMode();
+  if (ui_->main->get_recent_has_contacts() != contacts_mode) {
+    ui_->main->set_recent_has_contacts(contacts_mode);
+    contact_panel_signature_.clear();
+  }
+  if (!contacts_mode) {
+    if (contact_panel_signature_.empty()) return;
+    contact_panel_signature_.clear();
+    ui_->main->set_contact_entries(std::shared_ptr<slint::Model<ui::ContactEntry>>());
+    ui_->main->set_contact_groups(std::shared_ptr<slint::Model<slint::SharedString>>());
+    ui_->main->set_contact_member_count(0);
+    ui_->main->set_contact_visited_count(0);
+    ui_->main->set_contact_member_rows(0);
+    ui_->main->set_contact_visited_rows(0);
+    return;
+  }
+
+  const auto lower = [](std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+      return static_cast<char>(std::tolower(c));
+    });
+    return text;
+  };
+  const int sort_index = ui_->main->get_contact_sort();
+  const int group_index = ui_->main->get_contact_group_index();
+  const std::string search = lower(Trim(std::string(ui_->main->get_contact_search())));
+  const std::string self_id = SelfDeviceId();
+  const auto is_connected = [this](const std::string& id) {
+    const auto props = FindRemoteSession(id);
+    return props && !props->closing_ &&
+           props->connection_status_ ==
+               MiniRtcConnectionStatus::MiniRtcConnectionConnected;
+  };
+
+  // Group names, deduplicated and ordered so the filter index stays stable.
+  std::vector<std::string> groups;
+  {
+    std::set<std::string> unique;
+    for (const auto& contact : account_contacts_)
+      if (!contact.group.empty()) unique.insert(contact.group);
+    for (const auto& group : account_contact_groups_)
+      if (!group.empty()) unique.insert(group);
+    groups.assign(unique.begin(), unique.end());
+  }
+  // Cards wrap into the width the window currently gives the panel: the body is
+  // inset by 20px on both sides, the scroll view by 8 more and its column by 8,
+  // and a card plus its gap is 206px. A split is better than a horizontal
+  // scroller here, because the address book is read as a grid.
+  const float contact_scale = std::max(ui_->main->window().scale_factor(), 0.01f);
+  const float window_width = ui_->main->window().size().width / contact_scale;
+  // Prefer the width the panel actually gets: the window width includes chrome
+  // the panel does not span, which made the grid overflow by one column.
+  const float panel_width = ui_->main->get_contact_panel_width();
+  const float contact_width = panel_width > 0.0f ? panel_width : window_width;
+  // Only the gaps between cards have to fit, not one past the last card, so add
+  // a single gap back before dividing. The pitch is sized from the smallest card
+  // we still consider readable, so six cards also fit a 1240px-wide window, and
+  // six is the ceiling the backend supports.
+  const float gap = 10.0f;
+  const float min_card_width = 186.0f;
+  const float available_width = std::max(0.0f, contact_width - 54.0f);
+  const int columns = std::clamp(
+      static_cast<int>(std::floor((available_width + gap) / (min_card_width + gap))), 1, 6);
+  const float card_width =
+      std::min(196.0f, (available_width - (columns - 1) * gap) / static_cast<float>(columns));
+  LOG_INFO("Contact grid: window={} panel={} scale={} columns={} card={}", window_width,
+           panel_width, contact_scale, columns, card_width);
+  ui_->main->set_contact_card_width(card_width);
+  std::optional<std::string> group_filter;
+  if (group_index == 1) {
+    group_filter = "";
+  } else if (group_index >= 2 && group_index - 2 < static_cast<int>(groups.size())) {
+    group_filter = groups[group_index - 2];
+  }
+
+  struct Row {
+    const DeviceLogin::AccountContact* contact = nullptr;
+    bool is_self = false;
+    bool online = false;
+    bool connected = false;
+  };
+  std::vector<Row> rows;
+  rows.reserve(account_contacts_.size());
+  for (const auto& contact : account_contacts_) {
+    if (!gallery::Workspace::ValidMemberId(contact.device_id)) continue;
+    Row row;
+    row.contact = &contact;
+    row.is_self = contact.device_id == self_id;
+    // Live presence wins; the address book snapshot only covers devices the
+    // server has not reported on yet. This machine is up once signaling is.
+    row.online = row.is_self ? signal_connected_.load()
+                             : device_presence_cache_.GetOnline(contact.device_id)
+                                   .value_or(contact.online);
+    row.connected = is_connected(contact.device_id);
+    if (!row.is_self) {
+      if (group_filter && contact.group != *group_filter) continue;
+      if (!search.empty() &&
+          lower(contact.alias).find(search) == std::string::npos &&
+          contact.device_id.find(search) == std::string::npos)
+        continue;
+    }
+    rows.push_back(row);
+  }
+
+  const auto name_of = [](const DeviceLogin::AccountContact& contact) {
+    return contact.alias.empty() ? contact.device_id : contact.alias;
+  };
+  const auto section_of = [](const DeviceLogin::AccountContact& contact) {
+    return contact.relation == "member" ? 1 : 2;
+  };
+  // The account's own devices come first (self above all of them), then the
+  // devices this account connected to. Online devices float up only when the
+  // user picked a presence based order.
+  std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
+    if (a.is_self != b.is_self) return a.is_self;
+    const int section_a = section_of(*a.contact);
+    const int section_b = section_of(*b.contact);
+    if (section_a != section_b) return section_a < section_b;
+    if (sort_index == 0) {
+      const std::string name_a = lower(name_of(*a.contact));
+      const std::string name_b = lower(name_of(*b.contact));
+      if (name_a != name_b) return name_a < name_b;
+    } else {
+      if (a.online != b.online) return a.online;
+      if (a.contact->last_connected_at != b.contact->last_connected_at)
+        return a.contact->last_connected_at > b.contact->last_connected_at;
+    }
+    return name_of(*a.contact) < name_of(*b.contact);
+  });
+
+  std::ostringstream signature;
+  signature << sort_index << ':' << group_index << ':' << search << ':'
+            << columns << '\n';
+  for (const auto& group : groups) signature << group << '\0';
+  int members = 0;
+  int visited = 0;
+  int member_slot = 0;
+  int visited_slot = 0;
+  std::vector<ui::ContactEntry> entries;
+  entries.reserve(rows.size());
+  for (const auto& row : rows) {
+    const auto& contact = *row.contact;
+    ui::ContactEntry entry{};
+    entry.id = UiText(contact.device_id);
+    entry.name = UiText(name_of(contact));
+    entry.group = UiText(contact.group);
+    entry.section = section_of(contact);
+    entry.is_self = row.is_self;
+    entry.online = row.online;
+    entry.connected = row.connected;
+    if (contact.last_connected_at > 0)
+      entry.last_online = LocalDateTime(contact.last_connected_at);
+    if (entry.section == 1) {
+      entry.column = member_slot % columns;
+      entry.row = member_slot / columns;
+      ++member_slot;
+      ++members;
+    } else {
+      entry.column = visited_slot % columns;
+      entry.row = visited_slot / columns;
+      ++visited_slot;
+      ++visited;
+    }
+    entries.push_back(std::move(entry));
+    signature << contact.device_id << '\0' << contact.alias << '\0'
+              << contact.group << '\0' << row.online << row.connected << '\n';
+  }
+  const int member_rows = (members + columns - 1) / columns;
+  const int visited_rows = (visited + columns - 1) / columns;
+  signature << "\ncolumns=" << columns << '\n';
+  for (const auto& group : groups) signature << "g:" << group << '\n';
+  const std::string signature_text = signature.str();
+  if (contact_panel_signature_ == signature_text) return;
+  contact_panel_signature_ = signature_text;
+
+  const auto tr = [this](const char* zh) {
+    return localization::Literal(zh, localization_language_index_).c_str();
+  };
+  auto labels = std::vector<slint::SharedString>();
+  labels.push_back(UiText(tr("全部设备")));
+  labels.push_back(UiText(tr("未分组")));
+  for (const auto& group : groups) labels.push_back(UiText(group));
+  ui_->main->set_contact_groups(std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(labels)));
+  // Assignment choices skip the "all devices" entry the filter uses.
+  auto assign = std::vector<slint::SharedString>();
+  assign.push_back(UiText(tr("未分组")));
+  for (const auto& group : groups) assign.push_back(UiText(group));
+  ui_->main->set_contact_assign_groups(
+      std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(assign)));
+  auto group_names = std::vector<slint::SharedString>();
+  for (const auto& group : groups) group_names.push_back(UiText(group));
+  ui_->main->set_contact_group_names(
+      std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(group_names)));
+  ui_->main->set_contact_entries(std::make_shared<slint::VectorModel<ui::ContactEntry>>(std::move(entries)));
+  ui_->main->set_contact_member_count(members);
+  ui_->main->set_contact_visited_count(visited);
+  ui_->main->set_contact_member_rows(member_rows);
+  ui_->main->set_contact_visited_rows(visited_rows);
+}
+
+void GuiApplication::UpdateAccountContactLocally(
+    const std::string& device_id, const std::optional<std::string>& alias,
+    const std::optional<std::string>& group) {
+  const auto found = std::find_if(
+      account_contacts_.begin(), account_contacts_.end(),
+      [&](const auto& contact) { return contact.device_id == device_id; });
+  if (found == account_contacts_.end()) return;
+  if (alias) found->alias = *alias;
+  if (group) found->group = *group;
+  account_contact_index_[device_id] = *found;
+  contact_panel_signature_.clear();
+  ui_->gallery_synced = {};
+  SaveAccountContactsCache();
+}
+
+void GuiApplication::RemoveAccountContactLocally(const std::string& device_id) {
+  std::erase_if(account_contacts_, [&](const auto& contact) {
+    return contact.device_id == device_id;
+  });
+  account_contact_index_.erase(device_id);
+  contact_panel_signature_.clear();
+  ui_->gallery_synced = {};
+  SaveAccountContactsCache();
+}
+
+void GuiApplication::RenameAccountContactsGroup(const std::string& from,
+                                                const std::string& to) {
+  if (from.empty() || from == to) return;
+  std::vector<std::pair<std::string, std::string>> targets;
+  for (const auto& contact : account_contacts_) {
+    if (contact.group != from) continue;
+    targets.emplace_back(contact.device_id, contact.alias);
+  }
+  for (const auto& [device_id, alias] : targets) {
+    const std::optional<std::string> alias_arg =
+        alias.empty() ? std::nullopt : std::optional<std::string>(alias);
+    if (!UpdateContact(device_id, alias_arg, to)) continue;
+    UpdateAccountContactLocally(device_id, std::nullopt, to);
+  }
+  const auto extra = std::find(account_contact_groups_.begin(),
+                              account_contact_groups_.end(), from);
+  if (extra != account_contact_groups_.end()) {
+    account_contact_groups_.erase(extra);
+    if (!to.empty() &&
+        std::find(account_contact_groups_.begin(), account_contact_groups_.end(),
+                  to) == account_contact_groups_.end())
+      account_contact_groups_.push_back(to);
+    contact_panel_signature_.clear();
+    SaveAccountContactsCache();
+  }
+}
+
+bool GuiApplication::CreateContactGroup(const std::string& name) {
+  const std::string group = Trim(name);
+  if (group.empty() || group.size() > 64) return false;
+  if (group.find_first_of(std::string("\0\r\n\t", 4)) != std::string::npos)
+    return false;
+  // A group that already holds devices is part of the book already; keeping it
+  // in the local list as well would duplicate the entry.
+  for (const auto& contact : account_contacts_)
+    if (contact.group == group) return true;
+  if (std::find(account_contact_groups_.begin(), account_contact_groups_.end(),
+                group) != account_contact_groups_.end())
+    return true;
+  account_contact_groups_.push_back(group);
+  contact_panel_signature_.clear();
+  SaveAccountContactsCache();
+  return true;
+}
+
+void GuiApplication::RemoveAccountContactsGroup(const std::string& group) {
+  if (group.empty()) return;
+  // Clear the group from every device that carries it, then drop the local
+  // entry so a group with no devices disappears as well.
+  std::vector<std::pair<std::string, std::string>> targets;
+  for (const auto& contact : account_contacts_) {
+    if (contact.group != group) continue;
+    targets.emplace_back(contact.device_id, contact.alias);
+  }
+  for (const auto& [device_id, alias] : targets) {
+    const std::optional<std::string> alias_arg =
+        alias.empty() ? std::nullopt : std::optional<std::string>(alias);
+    if (!UpdateContact(device_id, alias_arg, std::string(""))) continue;
+    UpdateAccountContactLocally(device_id, std::nullopt, std::string(""));
+  }
+  std::erase_if(account_contact_groups_, [&](const auto& entry) {
+    return entry == group;
+  });
+  contact_panel_signature_.clear();
+  SaveAccountContactsCache();
+}
+
+void GuiApplication::SaveAccountContactsCache() {
+  if (!account_contacts_cache_ || account_contacts_account_.empty()) return;
+  account_contacts_cache_->Save(account_contacts_server_,
+                                account_contacts_account_, account_contacts_,
+                                account_contact_groups_);
+}
+
+std::string GuiApplication::SelfDeviceId() const {
+  // The signaling login carries "device_id@password"; the address book and the
+  // presence cache only ever key on the bare device id.
+  const std::string identity = settings_.ActiveIdentity();
+  const auto separator = identity.find('@');
+  return separator == std::string::npos ? identity : identity.substr(0, separator);
+}
+
+void GuiApplication::NameThisDeviceInAddressBook() {
+  if (!AccountContactsMode() || !account_contacts_cache_) return;
+  // Only the first login that delivered this account's book names the device;
+  // a name the user cleared afterwards stays cleared.
+  if (account_contacts_cache_->self_named()) return;
+  const std::string self = SelfDeviceId();
+  LOG_INFO("Address book naming: self={} account={} entries={}", self,
+           account_contacts_account_,
+           static_cast<int>(account_contacts_.size()));
+  if (self.empty()) return;
+  const auto index = account_contact_index_.find(self);
+  if (index == account_contact_index_.end()) {
+    LOG_INFO("Address book naming: device {} is not in the account book", self);
+    return;
+  }
+  if (!index->second.alias.empty()) {
+    // Another client of this account already named the device.
+    account_contacts_cache_->set_self_named(true);
+    SaveAccountContactsCache();
+    return;
+  }
+  const std::string name = FirstLoginDeviceAlias(
+      account_contacts_, self, GetHostName(),
+      account_contacts_cache_->self_named());
+  if (name.empty()) {
+    LOG_INFO("Address book naming: no default name is available (host name empty)");
+    return;
+  }
+  if (!UpdateContact(self, name)) return;
+  // Mirror the name locally so the panel switches from the id without waiting
+  // for the next contacts_sync.
+  account_contact_index_[self].alias = name;
+  for (auto& contact : account_contacts_) {
+    if (contact.device_id == self) contact.alias = name;
+  }
+  ui_->recent_model_signature.clear();
+  account_contacts_cache_->set_self_named(true);
+  SaveAccountContactsCache();
+  LOG_INFO("Address book: this device is now named [{}]", name);
 }
 
 void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
@@ -6558,6 +7150,25 @@ void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
       ui_->recent_preview_images.clear();
       ui_->recent_model_signature.clear();
       ui_->recent_model->set_vector({});
+      // The address book belongs to the account on one server; switching
+      // history servers drops it until the new connection delivers one.
+      account_contacts_.clear();
+      account_contact_index_.clear();
+      SetAccountMemberDevices({});
+      account_contacts_revision_ = 0;
+      account_contacts_account_.clear();
+      account_contacts_server_.clear();
+      account_contact_groups_.clear();
+      contact_panel_signature_.clear();
+      ui_->main->set_recent_has_contacts(false);
+      ui_->main->set_contact_entries(
+          std::shared_ptr<slint::Model<ui::ContactEntry>>());
+      ui_->main->set_contact_groups(
+          std::shared_ptr<slint::Model<slint::SharedString>>());
+      ui_->main->set_contact_member_count(0);
+      ui_->main->set_contact_visited_count(0);
+      ui_->main->set_contact_member_rows(0);
+      ui_->main->set_contact_visited_rows(0);
       ui_->gallery_previews.clear();
       ui_->gallery_pending_previews.clear();
       ui_->gallery_ids.clear();
@@ -6570,6 +7181,12 @@ void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
       ui_->gallery_network_model->set_vector({});
       ui_->gallery_model->set_vector({});
       ui_->gallery_selected_model->set_vector({});
+      contact_panel_signature_.clear();
+      ui_->main->set_contact_entries(std::shared_ptr<slint::Model<ui::ContactEntry>>());
+      ui_->main->set_contact_groups(std::shared_ptr<slint::Model<slint::SharedString>>());
+      ui_->main->set_contact_member_count(0);
+      ui_->main->set_contact_visited_count(0);
+      ui_->main->set_recent_has_contacts(false);
       ui_->wall->set_gallery_group_index(0);
       ui_->wall->invoke_reset_gallery_transient();
       for (const auto& window : {ui_->main, ui_->wall})
@@ -7676,6 +8293,22 @@ void GuiApplication::GalleryAction(const std::string& action,
     std::vector<ui::GalleryRecentDevice> devices;
     std::set<std::string> seen;
     int available = 0;
+    // Account devices come first: the server knows them even when this machine
+    // never connected to them. Members are already on the wall; visited devices
+    // wait here as suggestions.
+    for (const auto& contact : account_contacts_) {
+      if (!gallery::Workspace::ValidMemberId(contact.device_id) ||
+          !seen.insert(contact.device_id).second)
+        continue;
+      ui::GalleryRecentDevice device{};
+      device.id = UiText(contact.device_id);
+      device.name = UiText(contact.alias.empty() ? contact.device_id : contact.alias);
+      device.online = contact.online;
+      device.added = wall.Contains(contact.device_id);
+      device.selected = device.added;
+      if (!device.added) ++available;
+      devices.push_back(std::move(device));
+    }
     for (const auto& [_, recent] : recent_connections_) {
       if (!recent.controller_id.empty()) continue;
       const bool direct = !recent.lan.address.empty();
@@ -7783,6 +8416,11 @@ void GuiApplication::GalleryAction(const std::string& action,
             ? wall.groups[group_index - 1]
             : "";
     updated.Remove(value, group);
+    // The wall mirrors the account address book, so a removed member device
+    // needs a local veto or the next sync would put it right back.
+    if (group.empty() && FindAccountContact(value) &&
+        FindAccountContact(value)->relation == "member")
+      updated.hidden_contacts.insert(value);
     if (updated.Save(ui_->gallery_path)) {
       wall = std::move(updated);
       const auto retained =
@@ -8156,6 +8794,14 @@ void GuiApplication::SyncGallery() {
   // replacing the recent-device subscription or starting an interactive probe.
   auto presence_ids = ui_->gallery.Ids();
   std::erase_if(presence_ids, [](const auto& id) { return !gallery::Workspace::ValidId(id); });
+  // The contacts panel shows devices that are not on the wall, so their
+  // presence has to be subscribed as well.
+  for (const auto& contact : account_contacts_) {
+    if (!gallery::Workspace::ValidId(contact.device_id)) continue;
+    if (std::find(presence_ids.begin(), presence_ids.end(), contact.device_id) ==
+        presence_ids.end())
+      presence_ids.push_back(contact.device_id);
+  }
   if (gallery_presence_ids_ != presence_ids) {
     gallery_presence_ids_ = presence_ids;
     need_to_send_recent_connections_ = true;
@@ -8197,6 +8843,10 @@ void GuiApplication::SyncGallery() {
     return std::string{};
   };
   const auto name = [this, &endpoint](const std::string& id) {
+    // The server alias is an explicit user choice for this account and outranks
+    // whatever name history recorded for the same device.
+    if (const auto* contact = FindAccountContact(id))
+      if (!contact->alias.empty()) return contact->alias;
     for (const auto& [_, recent] : recent_connections_)
       if (recent.remote_id == id)
         return settings_.RecentConnectionDisplayName(recent);
@@ -8536,8 +9186,18 @@ void GuiApplication::SyncGallery() {
                      props->connection_status_ == MiniRtcConnectionStatus::MiniRtcConnectionConnected &&
                      !props->closing_;
     const auto online = device_presence_cache_.GetOnline(id);
-    tile.online = tile.connected || online.value_or(false);
-    tile.presence_known = tile.connected || online.has_value();
+    // A live presence event wins over the snapshot from the login reply or the
+    // last contacts_sync: otherwise a device that went offline still renders
+    // as online until the next refresh, while the connect probe reports it
+    // offline.
+    const auto* contact = FindAccountContact(id);
+    // The server only marks a device online once its own connection is fully
+    // registered, so the local device would otherwise show itself as offline.
+    const bool self_online = id == SelfDeviceId() && signal_connected_.load();
+    tile.online = tile.connected || self_online ||
+                  (online.has_value() ? *online : (contact && contact->online));
+    tile.presence_known = tile.connected || self_online || online.has_value() ||
+                          (contact && contact->online);
     tile.status = UiText(
         tile.connected ? tr("等待画面")
                        : tr("未连接"));
