@@ -110,7 +110,8 @@ def fields(snapshot, component):
             result["native_version"] = [Field("apps/mcp/src/native.ts", r'^export const NATIVE_VERSION = "(?P<value>[^"\n]+)";')]
         return result
     if component == "desktop":
-        return {"version": [Field("apps/desktop/xmake/options.lua", r'option\("CROSSDESK_VERSION"\)\s*set_default\("(?P<value>[^"\n]+)"\)')]}
+        return {"version": [Field("apps/desktop/xmake/options.lua", r'option\("CROSSDESK_VERSION"\)\s*set_default\("(?P<value>[^"\n]+)"\)')],
+                "build": [Field("apps/desktop/src/build_number.h", r'#define CROSSDESK_BUILD_NUMBER "(?P<value>[0-9]+)"')]}
     if component == "android":
         return {key: [Field("apps/android/gradle.properties", rf'^{prop}=(?P<value>[^\r\n]+)\r?$')]
                 for key, prop in (("version", "crossdeskVersionName"), ("build", "crossdeskVersionCode"))}
@@ -125,7 +126,12 @@ def fields(snapshot, component):
 
 
 def validate_build(component, value):
-    # Keep an integer build number for all three mobile applications.
+    # Mobile build numbers are store version codes; the desktop build number is
+    # a five-digit per-delivery counter shown next to the app version.
+    if component == "desktop":
+        if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 99999:
+            raise ValueError("desktop: build must be a five-digit number from 00001 to 99999")
+        return
     maximum = {"android": 2100000000, "ios": 9999, "harmony": 2147483647}[component]
     if not re.fullmatch(r"[1-9][0-9]*", value) or int(value) > maximum:
         raise ValueError(f"{component}: build must be an integer from 1 to {maximum}")
@@ -221,9 +227,15 @@ def check_tools(snapshot):
 def update_component(snapshot, component, version, build=None):
     previous = snapshot.state(component, check=False)
     validate_version(version, component in ("cli", "mcp", "pi"))
-    if build is not None and component not in MOBILE:
-        raise ValueError("--build is only available for android, ios and harmony")
+    if build is not None and component not in (*MOBILE, "desktop"):
+        raise ValueError("--build is only available for desktop, android, ios and harmony")
     values = {"version": version}
+    if component == "desktop":
+        build = build if build is not None else previous["build"]
+        validate_build(component, build)
+        if int(build) < int(previous["build"]):
+            raise ValueError("desktop: the build number cannot decrease")
+        values["build"] = f"{int(build):05d}"
     if component in MOBILE:
         build = build if build is not None else str(int(previous["build"]) + (version != previous["version"]))
         validate_build(component, build)
@@ -241,8 +253,8 @@ def update_component(snapshot, component, version, build=None):
 def update(snapshot, component, version, build=None,
            android_build=None, ios_build=None, harmony_build=None):
     if component in CLIENT_GROUPS or component in CLIENTS:
-        if build is not None and component not in MOBILE:
-            raise ValueError("--build requires android, ios or harmony; use platform-specific build options with client")
+        if build is not None and component not in MOBILE and component != "desktop":
+            raise ValueError("--build requires desktop, android, ios or harmony; use platform-specific build options with client")
         if component not in CLIENT_GROUPS and any(value is not None for value in (android_build, ios_build, harmony_build)):
             raise ValueError("Use client with --android-build/--ios-build/--harmony-build, or --build for the selected platform")
         builds = {"android": android_build, "ios": ios_build, "harmony": harmony_build}
@@ -331,9 +343,12 @@ def main(argv=None, root=ROOT):
         current = snapshot.state(args.component)
         version = current["version"]
         if args.part == "build":
-            if args.component not in MOBILE or any(value is not None for value in (build, args.android_build, args.ios_build, args.harmony_build)):
-                raise ValueError("bump build requires android, ios or harmony and cannot be combined with explicit build numbers")
-            build = str(int(current["build"]) + 1)
+            if args.component not in (*MOBILE, "desktop") or any(value is not None for value in (build, args.android_build, args.ios_build, args.harmony_build)):
+                raise ValueError("bump build requires desktop, android, ios or harmony and cannot be combined with explicit build numbers")
+            if args.component == "desktop":
+                build = f"{int(current['build']) + 1:05d}"
+            else:
+                build = str(int(current["build"]) + 1)
         else:
             match = validate_version(version, prerelease=True)
             if match[4]:
