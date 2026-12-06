@@ -24,11 +24,19 @@ class ConnectionAuthState {
     int retry_after = 0;
   };
 
-  bool Begin(std::string_view password, Clock::time_point now = Clock::now()) {
+  // passwordless: the target shares this client's server account, so the
+  // signal server authorizes the join itself. Try it without prompting first;
+  // a PASSWORD_REQUIRED rejection still opens the dialog through Rejected().
+  bool Begin(std::string_view password, bool passwordless = false,
+             Clock::time_point now = Clock::now()) {
     std::lock_guard lock(mutex_);
     if (retry_at_ > now) return false;
     state_ = {};
     retry_at_ = {};
+    if (passwordless) {
+      state_.validating = true;
+      return true;
+    }
     state_.password_required = password.empty();
     state_.validating = !password.empty();
     return state_.validating;

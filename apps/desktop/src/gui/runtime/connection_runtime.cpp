@@ -884,8 +884,13 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
       props->remote_password_[sizeof(props->remote_password_) - 1] = '\0';
     }
 
-    // Ask locally before Join; an empty-password round trip is no longer needed.
-    if (!props->connection_auth_.Begin(props->remote_password_)) {
+    // Ask locally before Join; an empty-password round trip is no longer
+    // needed. Same-account devices are the exception: the signal server
+    // authorizes them itself, so join with an empty password and let the
+    // server answer instead of opening the password dialog up front.
+    const bool passwordless = props->remote_password_[0] == '\0' &&
+                              IsAccountMemberDevice(remote_id);
+    if (!props->connection_auth_.Begin(props->remote_password_, passwordless)) {
       props->rejoin_ = false;
       return 0;
     }
