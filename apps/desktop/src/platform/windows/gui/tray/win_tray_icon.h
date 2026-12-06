@@ -14,6 +14,8 @@
 #include <string>
 #include <utility>
 
+#include "rd_log.h"
+
 #ifndef WM_TRAY_CALLBACK
 #define WM_TRAY_CALLBACK (WM_USER + 1)
 #endif
@@ -33,6 +35,7 @@ class WinTrayIconHost {
   static constexpr wchar_t kWindowClassName[] =
       L"CrossDesk.TrayMessageWindow";
   static constexpr ULONGLONG kRetryIntervalMs = 1000;
+  static constexpr ULONGLONG kFailureLogIntervalMs = 60000;
 
   using MessageHandler = std::function<void(MSG*)>;
   using NotifyIconFn = std::function<BOOL(DWORD, NOTIFYICONDATAW*)>;
@@ -50,6 +53,8 @@ class WinTrayIconHost {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = kWindowClassName;
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+      LOG_WARN("Tray message window class registration failed: error={}",
+               GetLastError());
       return;
     }
 
@@ -61,6 +66,7 @@ class WinTrayIconHost {
                             L"CrossDeskTrayMsg", WS_OVERLAPPED, 0, 0, 0, 0,
                             nullptr, nullptr, wc.hInstance, this);
     if (!hwnd_) {
+      LOG_WARN("Tray message window creation failed: error={}", GetLastError());
       return;
     }
 
@@ -77,6 +83,9 @@ class WinTrayIconHost {
     nid_.uCallbackMessage = WM_TRAY_CALLBACK;
     nid_.hIcon = icon;
     wcsncpy_s(nid_.szTip, tooltip.c_str(), _TRUNCATE);
+    if (!icon) {
+      LOG_WARN("Tray icon handle is null; the shell will show a generic icon");
+    }
 
     AddTrayIcon(false);  // This window has never registered an icon.
   }
@@ -132,8 +141,28 @@ class WinTrayIconHost {
   bool AddTrayIcon(bool may_already_exist) {
     if (!nid_.hWnd) return false;
     // TaskbarCreated also fires on DPI changes, when Explorer can retain the icon.
-    tray_icon_added_ = notify_icon_(NIM_ADD, &nid_) ||
+    const BOOL added = notify_icon_(NIM_ADD, &nid_);
+    const DWORD add_error = added ? 0 : GetLastError();
+    tray_icon_added_ = added ||
                        (may_already_exist && notify_icon_(NIM_MODIFY, &nid_));
+    if (!tray_icon_added_) {
+      // The shell may refuse the icon for as long as its own integrity level
+      // differs from ours (ERROR_ACCESS_DENIED). Log the first failure and then
+      // at most once per minute instead of on every retry tick.
+      const ULONGLONG now = tick_count_();
+      if (!failure_logged_ || now - last_failure_log_tick_ >= kFailureLogIntervalMs) {
+        LOG_WARN(
+            "Could not add the notification area icon: nim_add_error={} "
+            "icon={} may_already_exist={}",
+            add_error, nid_.hIcon != nullptr, may_already_exist);
+        failure_logged_ = true;
+        last_failure_log_tick_ = now;
+      }
+    } else if (!success_logged_) {
+      LOG_INFO("Notification area icon registered (may_already_exist={})",
+               may_already_exist);
+      success_logged_ = true;
+    }
     has_retry_tick_ = !tray_icon_added_;
     if (has_retry_tick_) last_retry_tick_ = tick_count_();
     return tray_icon_added_;
@@ -189,6 +218,9 @@ class WinTrayIconHost {
   bool tray_icon_added_ = false;
   bool has_retry_tick_ = false;
   ULONGLONG last_retry_tick_ = 0;
+  bool failure_logged_ = false;
+  bool success_logged_ = false;
+  ULONGLONG last_failure_log_tick_ = 0;
   MessageHandler on_tray_message_;
   NotifyIconFn notify_icon_;
   TickCountFn tick_count_;
