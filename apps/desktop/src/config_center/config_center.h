@@ -123,6 +123,11 @@ class ConfigCenter {
   };
   std::vector<StartingBitrateCorrection> TakeInvalidStartingBitrates();
   bool IsReceiverPaddingProbingDisabled() const;
+  // Lets the renderer swap buffers without waiting for the compositor's next
+  // vblank. The stream presenter already decides when to draw the newest frame,
+  // so blocking inside the swap only ages that frame by up to one refresh
+  // interval. Off restores the classic renderer-paced behavior.
+  bool IsLowLatencyPresentEnabled() const { return low_latency_present_; }
   // Fills the optional transport-latency overrides from CROSSDESK_TRANSPORT_*
   // environment variables. Zero (the default for every knob) keeps MiniRTC's
   // built-in heuristic, so an unset environment changes nothing. The knobs are
@@ -204,6 +209,7 @@ class ConfigCenter {
   int relay_start_bitrate_bps_ = kDefaultRelayStartBitrateBps;
   static constexpr bool kDefaultDisableReceiverPaddingProbing = true;
   bool disable_receiver_padding_probing_ = kDefaultDisableReceiverPaddingProbing;
+  bool low_latency_present_ = true;
   std::string signal_server_host_ = "";
   std::string signal_server_host_default_ = "api.crossdesk.cn";
   int signal_server_port_ = 0;

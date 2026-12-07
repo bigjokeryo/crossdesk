@@ -189,6 +189,19 @@ std::string CreatePasswordChangeRequestId(uint64_t sequence) {
          std::to_string(sequence);
 }
 
+// Publishes a process-wide environment variable that the GUI backend reads when
+// it creates a window. Windows routes through the CRT helper so the value also
+// lands in the OS environment block that slint_cpp.dll reads; a nullptr value
+// removes the variable.
+bool PublishBackendEnvironmentVariable(const char* name, const char* value) {
+#ifdef _WIN32
+  return _putenv_s(name, value != nullptr ? value : "") == 0;
+#else
+  if (value == nullptr) return unsetenv(name) == 0;
+  return setenv(name, value, 1) == 0;
+#endif
+}
+
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
 bool HasNonEmptyEnvironmentVariable(const char* name) {
   const char* value = std::getenv(name);
@@ -1363,6 +1376,18 @@ int GuiApplication::Run(bool login_launch) {
                                      "announcement_reads");
   if (!config_center_)
     config_center_ = std::make_unique<ConfigCenter>(cache_path_ + "/config.ini");
+  // Stream frames are paced by the presenter, not by the display refresh. The
+  // renderer must therefore not block the event loop inside its buffer swap
+  // until the compositor's next vblank: a frame that arrives just after one
+  // would otherwise wait a whole refresh interval before it is even drawn. The
+  // desktop compositor still presents the newest buffer atomically, so this
+  // does not tear. The Slint backend reads the flag once, when it creates a
+  // window's GL context, which happens when the first window is shown.
+  if (!PublishBackendEnvironmentVariable(
+          "SLINT_SWAP_INTERVAL_IMMEDIATE",
+          config_center_->IsLowLatencyPresentEnabled() ? "1" : nullptr)) {
+    LOG_WARN("Could not publish SLINT_SWAP_INTERVAL_IMMEDIATE");
+  }
 #if defined(__linux__) && !defined(__OHOS__)
   if (config_center_->IsIpDirectOnly() &&
       (HeadlessConsole::Instance().active() || std::getenv("CROSSDESK_HEADLESS_ACTIVE"))) {

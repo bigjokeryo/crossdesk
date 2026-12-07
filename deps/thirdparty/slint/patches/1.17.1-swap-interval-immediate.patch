@@ -1,0 +1,32 @@
+diff --git a/internal/backends/winit/renderer/femtovg/glcontext.rs b/internal/backends/winit/renderer/femtovg/glcontext.rs
+index bfb91bb..d2a6a0f 100644
+--- a/internal/backends/winit/renderer/femtovg/glcontext.rs
++++ b/internal/backends/winit/renderer/femtovg/glcontext.rs
+@@ -219,12 +219,21 @@ impl OpenGLContext {
+         }
+ 
+         // Try to default to vsync and ignore if the driver doesn't support it.
+-        surface
+-            .set_swap_interval(
+-                &context,
+-                glutin::surface::SwapInterval::Wait(NonZeroU32::new(1).unwrap()),
+-            )
+-            .ok();
++        //
++        // An embedder that presents externally paced frames (a remote desktop
++        // stream) can opt out: blocking the event loop until the next vblank
++        // serializes frame delivery with the display refresh, so a frame that
++        // arrives just after a refresh waits a whole interval before it is even
++        // rendered. With DontWait the swap returns immediately, the newest frame
++        // is rendered right away, and the desktop compositor still presents it
++        // atomically, so nothing tears. Set before the first window is created;
++        // the desktop client reads it once at startup.
++        let swap_interval = if std::env::var_os("SLINT_SWAP_INTERVAL_IMMEDIATE").is_some() {
++            glutin::surface::SwapInterval::DontWait
++        } else {
++            glutin::surface::SwapInterval::Wait(NonZeroU32::new(1).unwrap())
++        };
++        surface.set_swap_interval(&context, swap_interval).ok();
+ 
+         let window = Arc::new(window);
+ 

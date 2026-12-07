@@ -15,6 +15,12 @@ package("slint")
         add_configs("video_redraw", {description = "Queue externally paced stream frames directly", default = true, type = "boolean", readonly = true})
         add_patches("1.17.1", path.join(os.scriptdir(), "patches/1.17.1-video-redraw.patch"),
             "75be3d027473a005abb6a4a536e8630d768043c09657bce26927ff5955efb1f6")
+        -- The stream renders the newest decoded frame on arrival, so swapping
+        -- buffers must not block until the compositor's next vblank. Let the
+        -- embedder opt out of the wait through SLINT_SWAP_INTERVAL_IMMEDIATE.
+        add_configs("swap_interval_immediate", {description = "Allow disabling the renderer's vblank wait", default = true, type = "boolean", readonly = true})
+        add_patches("1.17.1", path.join(os.scriptdir(), "patches/1.17.1-swap-interval-immediate.patch"),
+            "38a27e0bd79bb87718a1123f7fd01e85b61385645c44fefcf005311278681642")
     end
 
     if is_plat("linux") then

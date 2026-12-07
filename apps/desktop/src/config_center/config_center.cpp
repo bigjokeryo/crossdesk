@@ -216,6 +216,12 @@ int ConfigCenter::Load(LoadMode mode) {
                       disable_receiver_padding_probing_);
     persist_config_migration = true;
   }
+  low_latency_present_ =
+      ini_->GetBoolValue(section_, "low_latency_present", low_latency_present_);
+  if (!ini_->GetValue(section_, "low_latency_present", nullptr)) {
+    ini_->SetBoolValue(section_, "low_latency_present", low_latency_present_);
+    persist_config_migration = true;
+  }
   // Populate old configurations and repair invalid values so the file shows
   // the estimates that will actually be used for subsequent connections.
   for (const auto& entry :
