@@ -114,6 +114,10 @@ struct PlatformIntegrationState {
   std::string local_interactive_stage_;
   uint32_t last_local_secure_input_block_log_tick_ = 0;
   uint32_t last_windows_service_status_tick_ = 0;
+  // First failure of the current service IPC streak. A pipe that is still being
+  // re-created by a restarting service says nothing about its capabilities, so
+  // the host waits out this streak before publishing "unavailable" to peers.
+  uint32_t windows_service_unavailable_since_tick_ = 0;
   uint32_t optimistic_windows_secure_desktop_until_tick_ = 0;
 #if CROSSDESK_PORTABLE
   enum class PortableServiceInstallState {

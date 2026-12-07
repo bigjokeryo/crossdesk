@@ -91,8 +91,13 @@ inline bool QueryNamedPipeWithDeadline(const std::wstring& name,
       if (pipe.value != INVALID_HANDLE_VALUE) break;
     }
     *error_code = GetLastError();
+    // ERROR_ACCESS_DENIED is retried: the service pipe DACL grants
+    // Authenticated Users read/write, so a denial here is a transient
+    // named-pipe instance state (an instance between DisconnectNamedPipe
+    // and its next ConnectNamedPipe rejects CreateFileW), not a real ACL
+    // rejection. Retrying inside the deadline rides the window through.
     if (*error_code != ERROR_FILE_NOT_FOUND && *error_code != ERROR_PIPE_BUSY &&
-        *error_code != ERROR_SEM_TIMEOUT)
+        *error_code != ERROR_SEM_TIMEOUT && *error_code != ERROR_ACCESS_DENIED)
       break;
     Sleep((std::min)(DWORD{10}, Remaining(deadline)));
   }

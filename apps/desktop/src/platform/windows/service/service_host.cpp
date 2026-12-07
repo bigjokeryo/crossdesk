@@ -1443,13 +1443,26 @@ void CrossDeskServiceHost::IpcServerLoop() {
 
     if (!connected) {
       HANDLE wait_handles[] = {stop_event_, overlapped.hEvent};
+      // Bound the wait so a wedged pipe-instance state can never persist:
+      // if no client arrives within the recycle window, drop the instance
+      // and create a fresh one. Clients retry on ERROR_FILE_NOT_FOUND while
+      // the name is briefly unregistered, so the swap is invisible to them.
+      constexpr DWORD kInstanceRecycleMs = 30000;
       DWORD wait_result =
-          WaitForMultipleObjects(2, wait_handles, FALSE, INFINITE);
+          WaitForMultipleObjects(2, wait_handles, FALSE, kInstanceRecycleMs);
       if (wait_result != WAIT_OBJECT_0 + 1) {
         CancelIoEx(pipe, &overlapped);
         DWORD ignored = 0;
         GetOverlappedResult(pipe, &overlapped, &ignored, TRUE);
-        break;
+        if (wait_result == WAIT_OBJECT_0) {
+          break;
+        }
+        // Timeout or wait failure: recycle the instance to clear any stuck
+        // NPFS state instead of exiting the loop (which would unregister the
+        // pipe name until the next service start).
+        CloseHandle(pipe);
+        pipe = INVALID_HANDLE_VALUE;
+        continue;
       }
     }
 
@@ -1473,7 +1486,18 @@ void CrossDeskServiceHost::IpcServerLoop() {
               pipe, overlapped.hEvent, true, const_cast<char*>(response.data()),
               static_cast<DWORD>(response.size()), GetTickCount64() + 1000,
               &bytes_written, &transfer_error)) {
-        FlushFileBuffers(pipe);
+        // Bound the flush: a client that never reads its response must not
+        // wedge the only pipe instance indefinitely.
+        OVERLAPPED flush{};
+        flush.hEvent = overlapped.hEvent;
+        ResetEvent(overlapped.hEvent);
+        if (!FlushFileBuffers(pipe) && GetLastError() == ERROR_IO_PENDING) {
+          if (WaitForSingleObject(overlapped.hEvent, 250) != WAIT_OBJECT_0) {
+            CancelIoEx(pipe, &flush);
+          }
+          DWORD flushed = 0;
+          GetOverlappedResult(pipe, &flush, &flushed, TRUE);
+        }
       }
     }
 

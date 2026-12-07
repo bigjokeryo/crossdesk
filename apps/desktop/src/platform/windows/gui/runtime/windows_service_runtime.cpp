@@ -36,6 +36,11 @@ struct WindowsServiceInteractiveStatus {
 
 constexpr uint32_t kWindowsServiceStatusIntervalMs = 250;
 constexpr uint32_t kWindowsServiceSasSecureDesktopGraceMs = 2000;
+// The portable service is started with the client and its pipe appears a moment
+// later; a query that fails inside that window must not be published as a
+// missing service, because every peer then shows the "install or repair the
+// service" banner while the desktop is not even locked.
+constexpr uint32_t kWindowsServiceUnavailableGraceMs = 2000;
 constexpr DWORD kWindowsServiceQueryTimeoutMs = 500;
 constexpr DWORD kWindowsServiceSasTimeoutMs = 500;
 
@@ -304,6 +309,25 @@ void GuiRuntime::HandleWindowsServiceIntegration() {
   }
 
   PublishWindowsInputStage();
+
+  // Only publish an availability the query actually confirmed, or a failure that
+  // outlived the restart window. Broadcasting a single failed IPC round makes
+  // the peer claim it cannot operate the remote lock screen while nothing is
+  // locked; the previous answer still describes the service during a hiccup.
+  uint32_t unavailable_ms = 0;
+  if (status_ok && !status.available) {
+    const uint32_t now_ms = static_cast<uint32_t>(GetTickCount64());
+    if (windows_service_unavailable_since_tick_ == 0) {
+      windows_service_unavailable_since_tick_ = now_ms == 0 ? 1 : now_ms;
+    }
+    unavailable_ms = now_ms - windows_service_unavailable_since_tick_;
+  } else {
+    windows_service_unavailable_since_tick_ = 0;
+  }
+  const bool publish_status = status_ok &&
+      (status.available || unavailable_ms >= kWindowsServiceUnavailableGraceMs);
+  if (!publish_status) return;
+
   RemoteAction remote_action =
       BuildWindowsServiceStatusAction(broadcast_status);
   std::string msg = remote_action.to_json();
