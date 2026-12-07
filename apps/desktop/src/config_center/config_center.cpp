@@ -1016,8 +1016,13 @@ ConfigCenter::VIDEO_ENCODE_FORMAT ConfigCenter::GetVideoEncodeFormat() const {
 }
 
 MiniRtcVideoCodec ConfigCenter::GetPreferredVideoCodec() const {
+  // H.264 is the faster of the two hardware formats on both ends: its encoders
+  // and decoders keep fewer reference frames and expose low-latency modes more
+  // reliably than HEVC, which the operator feels as extra delay per frame. The
+  // bandwidth cost is acceptable because the link probe already sizes the
+  // encoder for the measured path; AV1 stays available as an explicit choice.
   return video_encode_format_ == VIDEO_ENCODE_FORMAT::AV1 ? MiniRtcVideoCodec::AV1
-                                                         : MiniRtcVideoCodec::H265;
+                                                         : MiniRtcVideoCodec::H264;
 }
 
 ConfigCenter::TURN_MODE ConfigCenter::GetTurnMode() const {
