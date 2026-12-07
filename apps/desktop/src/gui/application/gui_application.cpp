@@ -6868,8 +6868,26 @@ void GuiApplication::SyncContactPanel() {
       static_cast<int>(std::floor((available_width + gap) / (min_card_width + gap))), 1, 6);
   const float card_width =
       std::min(196.0f, (available_width - (columns - 1) * gap) / static_cast<float>(columns));
-  LOG_INFO("Contact grid: window={} panel={} scale={} columns={} card={}", window_width,
-           panel_width, contact_scale, columns, card_width);
+  // Layout runs every tick while the panel is visible; log the result only when
+  // it changes, otherwise the same five numbers are written ten times a second
+  // and push the session diagnostics out of the rotated log files.
+  static float logged_window_width = -1.0f;
+  static float logged_panel_width = -1.0f;
+  static float logged_contact_scale = -1.0f;
+  static int logged_columns = 0;
+  static float logged_card_width = -1.0f;
+  if (window_width != logged_window_width ||
+      panel_width != logged_panel_width ||
+      contact_scale != logged_contact_scale || columns != logged_columns ||
+      card_width != logged_card_width) {
+    logged_window_width = window_width;
+    logged_panel_width = panel_width;
+    logged_contact_scale = contact_scale;
+    logged_columns = columns;
+    logged_card_width = card_width;
+    LOG_INFO("Contact grid: window={} panel={} scale={} columns={} card={}",
+             window_width, panel_width, contact_scale, columns, card_width);
+  }
   ui_->main->set_contact_card_width(card_width);
   std::optional<std::string> group_filter;
   if (group_index == 1) {
