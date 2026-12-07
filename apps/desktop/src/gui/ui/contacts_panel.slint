@@ -104,10 +104,13 @@ component ContactCard inherits Rectangle {
         text: root.entry.last-online;
         font-size: 10px; color: #858c97; overflow: elide;
     }
-    // Hover/click target for the whole card, except the menu button.
+    // Hover/click target for the whole card, except the menu button. Connect
+    // needs a double click: a single click is too easy to trigger while
+    // reaching for the per-device menu or scrolling the grid. The self card
+    // is informational and never connects.
     touch := TouchArea {
         x: 0px; y: 0px; width: parent.width - 34px; height: parent.height;
-        clicked => { root.primary(); }
+        double-clicked => { if (!root.entry.is-self) { root.primary(); } }
     }
     if !root.entry.is-self: IconButton {
         x: parent.width - 32px; y: 8px; width: 24px; height: 24px;
@@ -177,7 +180,8 @@ component ContactRow inherits Rectangle {
     }
     row-touch := TouchArea {
         x: 0px; y: 0px; width: parent.width - 36px; height: parent.height;
-        clicked => { root.primary(); }
+        // Same double-click-to-connect rule as the card layout.
+        double-clicked => { if (!root.entry.is-self) { root.primary(); } }
     }
 }
 
@@ -640,37 +644,62 @@ export component ContactsPanel inherits Rectangle {
             }
             Rectangle { x: 12px; y: 32px; width: parent.width - 24px; height: 1px; background: #edf0f5; }
             // Details.
+            Rectangle {
+                x: 4px; y: 38px; width: parent.width - 8px; height: 28px;
+                border-radius: 6px;
+                background: details-touch.has-hover ? #eef4fd : transparent;
+            }
             Text {
                 x: 12px; y: 40px; width: parent.width - 24px; height: 26px;
                 text: ContactStrings.device-details; font-size: 12px; color: #2a2d33;
                 vertical-alignment: center;
             }
-            TouchArea { x: 0px; y: 38px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 3; } }
+            details-touch := TouchArea { x: 0px; y: 38px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 3; } }
+            Rectangle {
+                x: 4px; y: 66px; width: parent.width - 8px; height: 28px;
+                border-radius: 6px;
+                background: rename-touch.has-hover ? #eef4fd : transparent;
+            }
             Text {
                 x: 12px; y: 68px; width: parent.width - 24px; height: 26px;
                 text: ContactStrings.name + "…"; font-size: 12px; color: #2a2d33;
                 vertical-alignment: center;
             }
-            TouchArea { x: 0px; y: 66px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-input = root.menu-name; root.dialog-index = 0; } }
+            rename-touch := TouchArea { x: 0px; y: 66px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-input = root.menu-name; root.dialog-index = 0; } }
+            Rectangle {
+                x: 4px; y: 94px; width: parent.width - 8px; height: 28px;
+                border-radius: 6px;
+                background: group-touch.has-hover ? #eef4fd : transparent;
+            }
             Text {
                 x: 12px; y: 96px; width: parent.width - 24px; height: 26px;
                 text: ContactStrings.group + "…"; font-size: 12px; color: #2a2d33;
                 vertical-alignment: center;
             }
-            TouchArea { x: 0px; y: 94px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-group = root.menu-group; root.dialog-input = ""; root.dialog-index = 1; } }
+            group-touch := TouchArea { x: 0px; y: 94px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-group = root.menu-group; root.dialog-input = ""; root.dialog-index = 1; } }
+            Rectangle {
+                x: 4px; y: 122px; width: parent.width - 8px; height: 28px;
+                border-radius: 6px;
+                background: remove-touch.has-hover ? #fbe0e0 : transparent;
+            }
             Text {
                 x: 12px; y: 124px; width: parent.width - 24px; height: 26px;
                 text: ContactStrings.remove-contact; font-size: 12px; color: #c43d3d;
                 vertical-alignment: center;
             }
-            TouchArea { x: 0px; y: 122px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 2; } }
+            remove-touch := TouchArea { x: 0px; y: 122px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 2; } }
             Rectangle { x: 12px; y: 152px; width: parent.width - 24px; height: 1px; background: #edf0f5; }
+            Rectangle {
+                x: 4px; y: 154px; width: parent.width - 8px; height: 28px;
+                border-radius: 6px;
+                background: manage-touch.has-hover ? #eef4fd : transparent;
+            }
             Text {
                 x: 12px; y: 156px; width: parent.width - 24px; height: 24px;
                 text: ContactStrings.manage-groups; font-size: 12px; color: #2a2d33;
                 vertical-alignment: center;
             }
-            TouchArea { x: 0px; y: 154px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-index = 4; } }
+            manage-touch := TouchArea { x: 0px; y: 154px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-index = 4; } }
         }
     }
 

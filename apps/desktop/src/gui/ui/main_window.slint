@@ -2277,13 +2277,16 @@ export component MainWindow inherits Window {
                             width: connection-card.content-width;
                             height: 124px;
                             mouse-cursor: connection.incoming ? default : pointer;
-                            clicked => { connection-card.connect(); }
+                            // Double-click to connect: single clicks on the
+                            // recent strip too often hit a card while
+                            // scrolling or aiming at the per-card menu.
+                            double-clicked => { connection-card.connect(); }
                             image-touch := TouchArea {
                                 x: 0px; y: 0px;
                                 width: parent.width;
                                 height: 80px;
                                 mouse-cursor: card-touch.mouse-cursor;
-                                clicked => { connection-card.connect(); }
+                                double-clicked => { connection-card.connect(); }
                                 function show-details() {
                                     if !root.window-active || !self.has-hover { return; }
                                     // Leave the menu trigger and its popup free of device details.

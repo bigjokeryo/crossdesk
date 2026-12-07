@@ -6932,19 +6932,20 @@ void GuiApplication::SyncContactPanel() {
     return contact.relation == "member" ? 1 : 2;
   };
   // The account's own devices come first (self above all of them), then the
-  // devices this account connected to. Online devices float up only when the
-  // user picked a presence based order.
+  // devices this account connected to. Online devices always float to the top
+  // of their section: the reachable machines are what the panel is opened
+  // for, whatever secondary order the user picked.
   std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
     if (a.is_self != b.is_self) return a.is_self;
     const int section_a = section_of(*a.contact);
     const int section_b = section_of(*b.contact);
     if (section_a != section_b) return section_a < section_b;
+    if (a.online != b.online) return a.online;
     if (sort_index == 0) {
       const std::string name_a = lower(name_of(*a.contact));
       const std::string name_b = lower(name_of(*b.contact));
       if (name_a != name_b) return name_a < name_b;
     } else {
-      if (a.online != b.online) return a.online;
       if (a.contact->last_connected_at != b.contact->last_connected_at)
         return a.contact->last_connected_at > b.contact->last_connected_at;
     }
@@ -7331,6 +7332,12 @@ void GuiApplication::ConnectFromUi(const std::string& input) {
   if (!gallery::Workspace::ValidId(remote_id)) {
     ui_->main->set_connection_input_error(
         UiText(localization::Literal("请输入有效的 9 位设备 ID", localization_language_index_)));
+    return;
+  }
+  // This machine cannot remote-control itself; the pinned self card in the
+  // address book is informational only.
+  if (remote_id == SelfDeviceId()) {
+    LOG_INFO("Connect request ignored: {} is this device", remote_id);
     return;
   }
   ui_->main->set_connection_input_error("");
