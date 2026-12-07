@@ -495,6 +495,26 @@ int ScreenCapturerWin::Init(const int fps, cb_desktop_data cb) {
       if (cb_orig_) cb_orig_(nullptr, size, 0, 0, "", nullptr);
       return;
     }
+    if (size == ScreenCapturer::kRefineFrameHint) {
+      // Quiescent refine marker from the backend. Forward it with the same
+      // canonical stream id the settled frame right behind it will carry so
+      // the session requests the keyframe for that stream only.
+      const char* raw_stream_id = reported_stream_id ? reported_stream_id : "";
+      std::string mapped_stream_id;
+      {
+        std::lock_guard<std::mutex> lock(alias_mutex_);
+        auto it = stream_id_alias_.find(raw_stream_id);
+        if (it != stream_id_alias_.end()) mapped_stream_id = it->second;
+        if (mapped_stream_id.empty()) {
+          mapped_stream_id = ResolveDisplayStreamId(
+              nullptr, canonical_displays_.size(),
+              monitor_index_.load(std::memory_order_relaxed));
+        }
+      }
+      if (cb_orig_)
+        cb_orig_(nullptr, size, 0, 0, mapped_stream_id.c_str(), nullptr);
+      return;
+    }
     if (native_cursor_transition_.load(std::memory_order_acquire)) return;
     if ((data || native_frame) && size > 0 && w > 0 && h > 0) {
       backend_frame_received_.store(true, std::memory_order_relaxed);

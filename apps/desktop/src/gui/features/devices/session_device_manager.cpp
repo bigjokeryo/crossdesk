@@ -89,6 +89,26 @@ bool SessionDeviceManager::ShouldSendCapturedFrame(
   return true;
 }
 
+void SessionDeviceManager::MarkRefineKeyframe(const std::string& stream_id) {
+  if (stream_id.empty()) return;
+  std::lock_guard<std::mutex> lock(refine_keyframe_mutex_);
+  refine_keyframe_streams_.insert(stream_id);
+}
+
+bool SessionDeviceManager::HasRefineKeyframe(
+    const std::string& stream_id) const {
+  std::lock_guard<std::mutex> lock(refine_keyframe_mutex_);
+  return refine_keyframe_streams_.count(stream_id) != 0;
+}
+
+bool SessionDeviceManager::TakeRefineKeyframe(const std::string& stream_id) {
+  std::lock_guard<std::mutex> lock(refine_keyframe_mutex_);
+  const auto it = refine_keyframe_streams_.find(stream_id);
+  if (it == refine_keyframe_streams_.end()) return false;
+  refine_keyframe_streams_.erase(it);
+  return true;
+}
+
 void SessionDeviceManager::ResetCaptureMetrics() {
   std::lock_guard<std::mutex> lock(capture_metrics_mutex_);
   ++capture_metrics_generation_;
@@ -196,6 +216,12 @@ int SessionDeviceManager::InitializeScreenCapturer() {
           capture_restart_pending_ = true;
           return;
         }
+        if (size == ScreenCapturer::kRefineFrameHint) {
+          // The capturer is about to re-emit the settled frame for this
+          // stream; make that frame a keyframe so it arrives sharp.
+          MarkRefineKeyframe(display_name ? display_name : "");
+          return;
+        }
         // Normal and secure desktop callbacks can overlap during handoff.
         std::lock_guard delivery_lock(capture_delivery_mutex_);
         const int fps = capture_frame_rate_.load(std::memory_order_relaxed);
@@ -213,8 +239,11 @@ int SessionDeviceManager::InitializeScreenCapturer() {
             display_name, stream_count, -1, last_video_frame_stream_id_);
         const bool source_changed = from_secure_desktop != last_frame_from_secure_desktop_ ||
                                     stream_id != last_video_frame_stream_id_;
+        // Peek without consuming: early returns below keep the marker for
+        // the next frame of this stream.
+        const bool refine_keyframe = HasRefineKeyframe(stream_id);
         if (!ShouldSendCapturedFrame(now_time, fps) &&
-            !capture_restart_pending_ && !source_changed) {
+            !capture_restart_pending_ && !source_changed && !refine_keyframe) {
           std::lock_guard<std::mutex> lock(capture_metrics_mutex_);
           if (capture_generation == capture_metrics_generation_)
             ++capture_rate_drops_;
@@ -241,7 +270,12 @@ int SessionDeviceManager::InitializeScreenCapturer() {
           return;
         }
         invalid_video_stream_id_logged_ = false;
-        const bool request_keyframe = capture_restart_pending_.exchange(false) || source_changed;
+        const bool refine_frame = TakeRefineKeyframe(stream_id);
+        const bool request_keyframe = capture_restart_pending_.exchange(false) ||
+                                      source_changed || refine_frame;
+        if (refine_frame) {
+          LOG_INFO("Quiescent refine keyframe: stream={}", stream_id);
+        }
         last_frame_from_secure_desktop_ = from_secure_desktop;
 
         MiniRtcVideoFrame frame{};

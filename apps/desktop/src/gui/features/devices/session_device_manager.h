@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -126,6 +127,11 @@ private:
   void ResetCaptureMetrics();
   uint64_t RecordCaptureCadence(std::chrono::steady_clock::time_point now,
                                 int fps, bool from_secure_desktop);
+  // Quiescent refine: the capturer marks a stream before re-emitting the
+  // settled desktop; the next frame of that stream is sent as a keyframe.
+  void MarkRefineKeyframe(const std::string& stream_id);
+  bool HasRefineKeyframe(const std::string& stream_id) const;
+  bool TakeRefineKeyframe(const std::string& stream_id);
 
   GuiRuntime &owner_;
   uint32_t output_device_ = 0;
@@ -179,6 +185,8 @@ private:
   int64_t capture_send_us_ = 0, capture_max_send_us_ = 0;
   std::string last_video_frame_stream_id_;
   bool invalid_video_stream_id_logged_ = false;
+  mutable std::mutex refine_keyframe_mutex_;
+  std::unordered_set<std::string> refine_keyframe_streams_;
 };
 
 } // namespace crossdesk

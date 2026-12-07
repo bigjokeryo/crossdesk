@@ -648,6 +648,11 @@ void ScreenCapturerDxgi::CaptureLoop() {
   };
   std::chrono::steady_clock::time_point last_delivery{};
   bool final_refresh_pending = false;
+  // Quiescent refine state: last_present is the last real desktop present
+  // (cursor-only updates do not change the image), refine_fired suppresses a
+  // second refine until the desktop changes again.
+  std::chrono::steady_clock::time_point last_present{};
+  bool refine_fired = false;
   bool hdr_cursor_embedded = false;
   int cached_monitor = -1;
   uint64_t cached_generation = 0;
@@ -708,6 +713,9 @@ void ScreenCapturerDxgi::CaptureLoop() {
         cached_frame_valid = false;
         ReleaseDuplication();
         CreateDuplicationForMonitor(selected);
+        // A rebuilt duplication starts a new quiescence window.
+        last_present = std::chrono::steady_clock::now();
+        refine_fired = false;
         capture_lock.unlock();
         if (callback_)
           callback_(nullptr, ScreenCapturer::kDisplayTopologyChanged,
@@ -807,10 +815,29 @@ void ScreenCapturerDxgi::CaptureLoop() {
         // Counted so the periodic line shows whether this fallback still fires.
         ++driver_cpu_requests_;
       }
+      // Quiescent refine: the frames viewers hold were encoded during motion,
+      // when the rate controller spends bits on movement instead of text.
+      // Once the desktop has been unchanged for a while, re-emit the settled
+      // frame once and let the session request a keyframe for it so the sharp
+      // reconstruction replaces the motion-era frame.
+      const bool refine =
+          !refine_fired && last_present != std::chrono::steady_clock::time_point{} &&
+          std::chrono::steady_clock::now() - last_present >=
+              ScreenCapturer::kQuiescentRefineDelay;
+      if (refine) {
+        refine_fired = true;
+        LOG_INFO("DXGI quiescent refine: monitor={} quiet_ms={}", frame_monitor,
+                 std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - last_present)
+                     .count());
+        callback_(nullptr, ScreenCapturer::kRefineFrameHint, 0, 0,
+                  MakeDisplayStreamId(frame_monitor).c_str(), nullptr);
+      }
       // A throttled viewer may have missed the last present. Offer it once
       // after a 15 fps preview period, then use the idle cadence.
       const auto interval = final_refresh_pending ? kFinalFrameRefreshDelay : kIdleRefreshInterval;
-      if (!redraw && !need_cpu && std::chrono::steady_clock::now() - last_delivery < interval)
+      if (!redraw && !need_cpu && !refine &&
+          std::chrono::steady_clock::now() - last_delivery < interval)
         return;
       if (cached_gpu && ((redraw && cursor.draw) || need_cpu)) {
         // A pointer that moved over an unchanged desktop only needs the
@@ -954,6 +981,9 @@ void ScreenCapturerDxgi::CaptureLoop() {
       }
       pending_readbacks_ = 0;
       cached_frame_valid = false;
+      // The remapped output is new image content even without a present.
+      last_present = std::chrono::steady_clock::now();
+      refine_fired = false;
       submit_desktop(hdr_tone_mapper_->Output(), read_cursor(hdr_cursor_embedded));
       continue;
     }
@@ -983,6 +1013,9 @@ void ScreenCapturerDxgi::CaptureLoop() {
     }
     frame_acquired_ = true;
     acquire_failures = 0;
+    // A real desktop present ends the quiescence window and re-arms refine.
+    last_present = std::chrono::steady_clock::now();
+    refine_fired = false;
 
     if (frame_monitor >= 0 &&
         frame_monitor < static_cast<int>(display_info_list_.size())) {

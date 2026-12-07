@@ -29,10 +29,18 @@ class ScreenCapturer {
   static constexpr int kBackendReset = -1;
   // Display geometry/availability changed; keep the session and privacy intent.
   static constexpr int kDisplayTopologyChanged = -2;
+  // Control-only notification. The desktop has been unchanged for a while and
+  // the backend is about to re-emit the settled frame; the session should
+  // request a keyframe for this stream so the frame encoded during motion is
+  // replaced by a sharp reconstruction.
+  static constexpr int kRefineFrameHint = -3;
   // Offer the last change once after a 15 fps viewer's sampling interval.
   static constexpr auto kFinalFrameRefreshDelay = std::chrono::milliseconds(67);
   // Give joining or recovering viewers another copy of a still desktop.
   static constexpr auto kIdleRefreshInterval = std::chrono::seconds(1);
+  // Re-emit the settled desktop once this long after the last present so text
+  // that blurred during motion sharpens when the desktop goes quiet.
+  static constexpr auto kQuiescentRefineDelay = std::chrono::milliseconds(300);
   // |stream_id| is a logical MiniRTC stream ID (DisplayN), not a platform
   // display name or physical handle. |native_frame| is borrowed for the
   // duration of the callback; retain its owner before using it asynchronously.
