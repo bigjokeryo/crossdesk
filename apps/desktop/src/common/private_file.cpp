@@ -22,6 +22,31 @@ namespace {
 void Require(bool ok, const char* error) {
   if (!ok) throw std::runtime_error(error);
 }
+#ifdef _WIN32
+std::string Utf8Path(const std::filesystem::path& path) {
+  const auto wide = path.wstring();
+  if (wide.empty()) return {};
+  const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(),
+      static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+  if (size <= 0) return {};
+  std::string text(static_cast<size_t>(size), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
+                      text.data(), size, nullptr, nullptr);
+  return text;
+}
+// Identity files must stay private to the current user. When the on-disk
+// state violates that, a bare rule name does not help: name the file and
+// hand over the exact repair commands for an elevated PowerShell.
+std::string PrivateAccessError(const std::filesystem::path& path,
+                               const std::string& reason) {
+  const auto parent = Utf8Path(path.parent_path());
+  return "private file check failed for \"" + Utf8Path(path) + "\": " + reason +
+         ". The file must belong to the current user and list no other "
+         "account in its permissions. Close CrossDesk, then repair it in an "
+         "elevated PowerShell: takeown /f \"" + parent + "\" /r /d y; icacls \"" +
+         parent + "\" /inheritance:r /grant:r \"$env:USERNAME:F\" /t /c /q";
+}
+#endif
 std::string RandomSuffix() {
   unsigned char bytes[16];
   Require(RAND_bytes(bytes, sizeof(bytes)) == 1, "Secure random source unavailable");
@@ -137,8 +162,12 @@ FileHandle OpenPrivatePath(const std::filesystem::path& path, DWORD access) {
       path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
       nullptr);
-  if (file == INVALID_HANDLE_VALUE)
-    throw std::system_error(GetLastError(), std::system_category(), "Cannot open private path");
+  if (file == INVALID_HANDLE_VALUE) {
+    const DWORD error = GetLastError();
+    throw std::system_error(error, std::system_category(),
+        PrivateAccessError(path, "it cannot be opened (error " +
+                                      std::to_string(error) + ")").c_str());
+  }
   return {file, CloseHandle};
 }
 FileHandle OpenCheckedPrivatePath(const std::filesystem::path& path, bool directory) {
@@ -146,20 +175,25 @@ FileHandle OpenCheckedPrivatePath(const std::filesystem::path& path, bool direct
   BY_HANDLE_FILE_INFORMATION info{};
   Require(GetFileInformationByHandle(file.get(), &info) &&
               !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT),
-          "private path cannot be a reparse point");
+          PrivateAccessError(path, "it is a reparse point").c_str());
   Require(((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == directory,
-          "Unexpected private path type");
-  if (!directory) Require(info.nNumberOfLinks == 1, "private file must have a single link");
+          PrivateAccessError(path, directory ? "it is not a directory"
+                                             : "it is not a regular file").c_str());
+  if (!directory)
+    Require(info.nNumberOfLinks == 1,
+            PrivateAccessError(path, "it has multiple hard links").c_str());
   auto user = CurrentUser();
   auto sid = reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
   PSID owner = nullptr;
   PACL acl = nullptr;
   PSECURITY_DESCRIPTOR descriptor = nullptr;
-  Require(GetSecurityInfo(
-              file.get(), SE_FILE_OBJECT,
-              OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner,
-              nullptr, &acl, nullptr, &descriptor) == ERROR_SUCCESS,
-          "Cannot read private file permissions");
+  const DWORD security_error = GetSecurityInfo(
+      file.get(), SE_FILE_OBJECT,
+      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner,
+      nullptr, &acl, nullptr, &descriptor);
+  Require(security_error == ERROR_SUCCESS,
+          PrivateAccessError(path, "its permissions cannot be read (error " +
+                                       std::to_string(security_error) + ")").c_str());
   std::unique_ptr<void, decltype(&LocalFree)> security(descriptor, LocalFree);
   bool ok = acl && acl->AceCount > 0;
   // Only the exact protected, full-access DACL written by older versions is
@@ -184,8 +218,13 @@ FileHandle OpenCheckedPrivatePath(const std::filesystem::path& path, bool direct
     legacy =
         legacy && ace->Mask == FILE_ALL_ACCESS && ace->Header.AceFlags == flags;
   }
-  Require(ok && owner && (EqualSid(owner, sid) || legacy),
-          "private files must be accessible only by the current user");
+  if (!ok || !owner || (!EqualSid(owner, sid) && !legacy)) {
+    const std::string reason =
+        !ok ? "its permissions do not grant access only to the current user"
+            : owner ? "it belongs to another user account"
+                    : "its owner could not be determined";
+    throw std::runtime_error(PrivateAccessError(path, reason));
+  }
   if (legacy) {
     auto writable = OpenPrivatePath(path, WRITE_OWNER);
     BY_HANDLE_FILE_INFORMATION current{};
@@ -196,7 +235,8 @@ FileHandle OpenCheckedPrivatePath(const std::filesystem::path& path, bool direct
                 SetSecurityInfo(writable.get(), SE_FILE_OBJECT,
                                 OWNER_SECURITY_INFORMATION, sid, nullptr,
                                 nullptr, nullptr) == ERROR_SUCCESS,
-            "Cannot repair private file owner");
+            PrivateAccessError(path, "the legacy owner could not be repaired "
+                                     "(run the repair commands as administrator)").c_str());
   }
   return file;
 }
@@ -217,17 +257,17 @@ void CreatePrivateDirectory(const std::filesystem::path& path, bool protect_exis
     Require(GetFileInformationByHandle(file.get(), &info) &&
                 (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
                 !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT),
-            "Invalid cache directory");
+            PrivateAccessError(path, "it is not a plain directory").c_str());
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR original = nullptr;
     Require(GetSecurityInfo(file.get(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
                 &owner, nullptr, nullptr, nullptr, &original) == ERROR_SUCCESS,
-            "Cannot read cache directory owner");
+            PrivateAccessError(path, "its owner cannot be read").c_str());
     std::unique_ptr<void, decltype(&LocalFree)> original_guard(original, LocalFree);
     auto user = CurrentUser();
     Require(owner && (EqualSid(owner, reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid) ||
                      IsWellKnownSid(owner, WinBuiltinAdministratorsSid)),
-            "Cache directory belongs to another user");
+            PrivateAccessError(path, "it belongs to another user account").c_str());
     auto descriptor = PrivateSecurityDescriptor(true);
     std::unique_ptr<void, decltype(&LocalFree)> descriptor_guard(descriptor, LocalFree);
     BOOL present = FALSE, defaulted = FALSE;
@@ -236,7 +276,8 @@ void CreatePrivateDirectory(const std::filesystem::path& path, bool protect_exis
                 SetSecurityInfo(file.get(), SE_FILE_OBJECT,
                     DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                     nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS,
-            "Cannot protect cache directory");
+            PrivateAccessError(path, "its permissions cannot be protected (run "
+                                     "the repair commands as administrator)").c_str());
   }
   OpenCheckedPrivatePath(path, true);
 }
