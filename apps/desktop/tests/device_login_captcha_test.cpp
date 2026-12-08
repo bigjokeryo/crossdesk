@@ -310,7 +310,7 @@ int main() {
       member.group = "Family";
       saved.push_back(member);
       AccountContactsCache cache(directory / "account-contacts.json");
-      Check(cache.Save("lyst.example:4532", "joker", saved), "cache saved");
+      Check(cache.Save("lyst.example:4532", "joker", saved, {}), "cache saved");
       std::vector<DeviceLogin::AccountContact> loaded;
       std::string account, server;
       Check(cache.Load(&loaded, &account, &server), "cache loaded");
@@ -321,7 +321,7 @@ int main() {
       // 12. The one-shot "this device named itself" flag survives a restart,
       // so a name cleared by the user is not restored on every launch.
       cache.set_self_named(true);
-      Check(cache.Save("lyst.example:4532", "joker", saved),
+      Check(cache.Save("lyst.example:4532", "joker", saved, {}),
             "cache saved with the naming flag");
       AccountContactsCache reloaded(directory / "account-contacts.json");
       std::vector<DeviceLogin::AccountContact> reloaded_contacts;
