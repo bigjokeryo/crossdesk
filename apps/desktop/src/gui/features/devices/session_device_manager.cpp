@@ -109,6 +109,26 @@ bool SessionDeviceManager::TakeRefineKeyframe(const std::string& stream_id) {
   return true;
 }
 
+void SessionDeviceManager::MarkInputWakeKeyframes() {
+  const int64_t now_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count();
+  constexpr int64_t kInputIdleForRefreshMs = 2000;
+  const int64_t prev = last_remote_input_steady_ms_.exchange(
+      now_ms, std::memory_order_relaxed);
+  if (prev != 0 && now_ms - prev < kInputIdleForRefreshMs) return;
+  // Only currently registered display streams; marks on idle displays stay
+  // unconsumed until that stream actually sends a frame again.
+  const size_t streams =
+      registered_display_stream_count_.load(std::memory_order_relaxed);
+  for (size_t i = 0; i < streams; ++i)
+    MarkRefineKeyframe(MakeDisplayStreamId(i));
+  if (streams)
+    LOG_INFO("Input wake keyframe: idle_ms={} streams={}",
+             prev == 0 ? -1 : now_ms - prev, streams);
+}
+
 void SessionDeviceManager::ResetCaptureMetrics() {
   std::lock_guard<std::mutex> lock(capture_metrics_mutex_);
   ++capture_metrics_generation_;

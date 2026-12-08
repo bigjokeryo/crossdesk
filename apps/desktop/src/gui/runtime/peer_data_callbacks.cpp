@@ -471,6 +471,15 @@ void PeerEventHandler::OnReceiveDataBuffer(
   }
   if (RemoteInputDispatcher::Accepts(remote_action)) {
     if (!runtime->IsAuthorizedController(remote_id)) return;
+    // Genuine user input (not display/service bookkeeping) may follow an idle
+    // period; the host answers with a fresh keyframe so the first frame the
+    // user sees after coming back is sharp.
+    if (remote_action.type == ControlType::mouse ||
+        remote_action.type == ControlType::keyboard ||
+        remote_action.type == ControlType::keyboard_state ||
+        remote_action.type == ControlType::text_input ||
+        remote_action.type == ControlType::touch_frame)
+      runtime->devices_.MarkInputWakeKeyframes();
     if (remote_action.type == ControlType::touch_frame && source_id != runtime->mouse_label_) return;
     if (remote_action.type == ControlType::text_input &&
         source_id != runtime->keyboard_label_) return;

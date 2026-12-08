@@ -104,6 +104,12 @@ public:
   bool SupportsNativeTouch() const { return native_touch_available_; }
   InputOutcome ApplyTouch(const std::string& id, const RemoteAction& action, int display);
   bool ReleaseTouch(const std::string& id);
+  // First user input after an idle period: mark every registered display so
+  // its next outgoing frame is sent as a keyframe. While the desktop sits
+  // still, refresh frames trickle out tiny even though the budget hold keeps
+  // the encoder target up; the first frame the user sees after coming back
+  // should be a full keyframe instead of a stale delta chain.
+  void MarkInputWakeKeyframes();
   bool SendMouseCommand(const RemoteAction &action, int selected_display);
   int SwitchDisplay(int display_id);
   InputOutcome ResetToInitialDisplay();
@@ -160,6 +166,9 @@ private:
   std::atomic<size_t> registered_display_stream_count_{0};
   CapturedKeyboardQueue captured_keyboard_inputs_;
   std::atomic<unsigned> fullscreen_toggles_{0};
+  // Steady-clock milliseconds of the last accepted remote user input; drives
+  // the idle transition detected by MarkInputWakeKeyframes.
+  std::atomic<int64_t> last_remote_input_steady_ms_{0};
 #if defined(_WIN32) || defined(__OHOS__)
   std::chrono::steady_clock::time_point next_keyboard_capture_retry_{};
 #endif
