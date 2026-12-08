@@ -2403,6 +2403,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   main->on_contact_create_group([this](slint::SharedString name) {
     CreateContactGroup(std::string(name));
   });
+  main->on_contact_sign_out([this] { SignOutAccount(); });
   main->on_recent_disconnect([this](slint::SharedString id) {
     const std::string remote_id(id);
     if (auto props = FindRemoteSession(remote_id);
@@ -6800,6 +6801,14 @@ void GuiApplication::SyncAccountContacts() {
   // Keep the presence watch list aligned with the connection and the address
   // book: a no-op unless the connection is new or a revision landed unseen.
   SubscribeRecentConnectionsPresence();
+  // A push is lost when the watched device came online while this client was
+  // reconnecting (the server drops the watch list with the old connection), so
+  // also pull a snapshot on the same cadence: a stale dot then heals within one
+  // poll instead of waiting for the next transition.
+  if (now >= next_presence_query_time_) {
+    next_presence_query_time_ = now + std::chrono::seconds(10);
+    QueryRecentConnectionsPresence();
+  }
 }
 
 bool GuiApplication::AccountContactsMode() const {
@@ -7042,6 +7051,69 @@ void GuiApplication::UpdateAccountContactLocally(
   contact_panel_signature_.clear();
   ui_->gallery_synced = {};
   SaveAccountContactsCache();
+}
+
+void GuiApplication::SignOutAccount() {
+  if (!ui_) return;
+  LOG_INFO("Account sign-out requested: clearing this device's login ticket and "
+           "saved credentials");
+  // Sessions hang off the account's signaling login; close them before the
+  // credential that authorised them disappears.
+  CloseAllRemoteSessions();
+  // The stored ticket would otherwise silently log this device back in and
+  // skip the puzzle, so the next login has to verify the device again.
+  ClearDeviceTicket();
+  const std::string host = config_center_->GetSignalServerHost();
+  const int port = config_center_->GetSignalServerPort();
+  config_center_->SetServerAccount("", "");
+  signal_server_ip_self_[0] = 0;
+  signal_server_port_self_[0] = 0;
+  std::snprintf(signal_server_ip_self_, sizeof(signal_server_ip_self_), "%s",
+                host.c_str());
+  if (port > 0) {
+    std::snprintf(signal_server_port_self_, sizeof(signal_server_port_self_),
+                  "%d", port);
+  }
+  // The address book and the wall entries it merged belong to the account that
+  // just signed out; the local cache must not survive it either.
+  account_contacts_.clear();
+  account_contact_index_.clear();
+  SetAccountMemberDevices({});
+  account_contacts_revision_ = 0;
+  account_contacts_account_.clear();
+  account_contacts_server_.clear();
+  account_contact_groups_.clear();
+  contact_panel_signature_.clear();
+  ClearContactSyncPending();
+  device_presence_cache_.Clear();
+  device_presence_cache_.SetSignalConnected(false);
+  gallery_presence_ids_.clear();
+  if (account_contacts_cache_) account_contacts_cache_.reset();
+  // Keep the account email/password boxes in sync with the cleared store, and
+  // drop the panel's copies of the address book entries.
+  for (const auto& window : {ui_->main, ui_->wall}) {
+    window->set_server_account(UiText(std::string{}));
+    window->set_server_account_password(UiText(std::string{}));
+    window->set_recent_has_contacts(false);
+    window->set_contact_entries(
+        std::shared_ptr<slint::Model<ui::ContactEntry>>());
+    window->set_contact_groups(
+        std::shared_ptr<slint::Model<slint::SharedString>>());
+    window->set_contact_member_count(0);
+    window->set_contact_visited_count(0);
+    window->set_contact_member_rows(0);
+    window->set_contact_visited_rows(0);
+  }
+  ui_->recent_model_signature.clear();
+  ui_->recent_model->set_vector({});
+  ui_->gallery_synced = {};
+  // Reconnecting re-runs the login on a connection that no longer carries the
+  // signed-out account's ticket; the puzzle then gates the next sign-in.
+  if (ForceSignalReconnect(false) != 0)
+    LOG_WARN("Signal reconnect after sign-out was refused");
+  SyncContactPanel();
+  SyncGallery();
+  SyncMainWindow();
 }
 
 void GuiApplication::RemoveAccountContactLocally(const std::string& device_id) {

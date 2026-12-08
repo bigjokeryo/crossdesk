@@ -359,11 +359,20 @@ bool GuiRuntime::RequestContactSync() {
   std::shared_ptr<PeerEventHandler> events;
   {
     std::unique_lock lock(remote_sessions_mutex_);
-    if (contact_sync_requested_) return false;
+    if (contact_sync_requested_) {
+      // The reply is what normally releases the latch. When it never arrives
+      // (a write failure on the server side is not retried), expire the latch
+      // so the caller can try again on its next slow cadence.
+      if (std::chrono::steady_clock::now() - contact_sync_requested_at_ <
+          std::chrono::seconds(5))
+        return false;
+      contact_sync_requested_ = false;
+    }
     peer = peer_;
     events = peer_events_;
     if (peer && events && events->Login().Pending() == false) {
       contact_sync_requested_ = true;
+      contact_sync_requested_at_ = std::chrono::steady_clock::now();
     }
   }
   if (!contact_sync_requested_ || !peer || !events) return false;
@@ -419,6 +428,48 @@ bool GuiRuntime::SubscribeRecentConnectionsPresence() {
   LOG_INFO("Presence subscription sent for {} address book devices",
            static_cast<int>(device_ids.size()));
   return true;
+}
+
+bool GuiRuntime::QueryRecentConnectionsPresence() {
+  MiniRtcPeerPtr* peer = nullptr;
+  std::shared_ptr<PeerEventHandler> events;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    peer = peer_;
+    events = peer_events_;
+    if (!peer || !events) return false;
+    const auto& login = events->Login();
+    if (login.Pending()) return false;
+  }
+  // The address book devices trimmed to one-shot query ids. Unlike the
+  // subscription, the snapshot does not need to be re-sent when the list is
+  // empty: the server accepts the query and answers with an empty snapshot.
+  std::vector<std::string> device_ids;
+  for (const auto& contact : events->Login().AccountContacts())
+    if (!contact.device_id.empty()) device_ids.push_back(contact.device_id);
+  nlohmann::json message{{"type", "recent_connections_presence"},
+                         {"subscribe", false},
+                         {"devices", device_ids}};
+  const auto payload = message.dump();
+  const int result =
+      PeerSendSignalMessage(peer, payload.data(), payload.size());
+  if (result != 0) {
+    LOG_WARN("Could not query presence updates: result={}", result);
+    return false;
+  }
+  LOG_INFO("Presence snapshot requested for {} address book devices",
+           static_cast<int>(device_ids.size()));
+  return true;
+}
+
+void GuiRuntime::ClearDeviceTicket() {
+  if (!login_ticket_store_) return;
+  login_ticket_store_->Clear();
+  // A subscription made for the signed-out account must not survive it.
+  std::unique_lock lock(remote_sessions_mutex_);
+  presence_subscribe_pending_ = true;
+  presence_subscribed_revision_ = 0;
+  LOG_INFO("Stored device login ticket cleared: the next login asks for the puzzle");
 }
 
 bool GuiRuntime::UpdateContact(const std::string& device_id,

@@ -184,6 +184,8 @@ void PeerEventHandler::OnSignalMessage(const char* message, size_t size,
     runtime->announcements_.Receive(j);
   } else if (type == "presence") {
     if (j.contains("devices") && j["devices"].is_array()) {
+      LOG_INFO("Presence snapshot received: {} devices",
+               static_cast<int>(j["devices"].size()));
       for (auto& dev : j["devices"]) {
         if (!dev.is_object()) {
           continue;

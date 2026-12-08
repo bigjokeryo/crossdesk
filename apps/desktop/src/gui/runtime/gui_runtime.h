@@ -8,6 +8,7 @@
 #define _GUI_RUNTIME_H_
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <cstdint>
 #include <deque>
@@ -128,6 +129,17 @@ class GuiRuntime : protected gui_detail::GuiState {
   // watched devices come and go. Re-sends after a reconnect or whenever the
   // address book revision changes; a no-op otherwise.
   bool SubscribeRecentConnectionsPresence();
+  // Asks the server for a one-shot snapshot of the address book devices'
+  // online flags (recent_connections_presence with subscribe=false). The
+  // snapshot reply reuses the "presence" message the probe already handles.
+  // Used by the periodic address book sync so a dropped push only costs one
+  // poll interval instead of staying stale until the next reconnect.
+  bool QueryRecentConnectionsPresence();
+  // Drops the long-lived device login ticket: the next signaling login has to
+  // ask for the slide puzzle again. Used when the user signs the account out,
+  // so a later sign-in proves a person is present instead of reusing the ticket
+  // of a shared or copied client folder.
+  void ClearDeviceTicket();
   // Renames one address book entry and optionally moves it to a group
   // (update_contact). A missing group leaves the membership untouched; an empty
   // string clears it. Used to give this device a friendly default name on its
@@ -273,6 +285,7 @@ class GuiRuntime : protected gui_detail::GuiState {
   bool DisplayResolutionsReadyForCapture(const std::string& id = {});
 
   void CloseRemoteSession(std::shared_ptr<RemoteSession> props);
+  // Abandons every remote session (used when the account signs out).
   void CloseAllRemoteSessions();
   void CloseConnectionPeer();
   void CloseServerController(const std::string& remote_id);
@@ -417,6 +430,11 @@ class GuiRuntime : protected gui_detail::GuiState {
   RemoteInputDispatcher remote_input_;
   std::shared_ptr<PeerEventHandler> peer_events_;
   bool contact_sync_requested_ = false;
+  // The request latch is released by the reply, which may never arrive (the
+  // server drops the answer when its write fails). Without an expiry a single
+  // lost round trip would block the periodic sync, and with it the presence
+  // snapshot, for the rest of the connection.
+  std::chrono::steady_clock::time_point contact_sync_requested_at_{};
   // Presence subscription state, guarded like contact_sync_requested_.
   // pending_ is set when a new signaling connection is created (subscriptions
   // do not survive a disconnect) and whenever the watch list must be refreshed.

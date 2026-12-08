@@ -687,6 +687,8 @@ inline constexpr TranslationRow kTranslationRows[] = {
   {"从通讯录移除", {"从通讯录移除", "Remove from address book", "Удалить из адресной книги", "從通訊錄移除", "アドレス帳から削除", "주소록에서 제거", "Aus Adressbuch entfernen", "Retirer du carnet d'adresses", "Quitar de la libreta de direcciones", "Remover da agenda", "Adres defterinden kaldır", "הסרה מפנקס הכתובות"}},
   {"移出后该设备需要重新登录并验证，才会再次出现在通讯录中。", {"移出后该设备需要重新登录并验证，才会再次出现在通讯录中。", "After removal the device must sign in and verify again before it reappears in the address book.", "После удаления устройству потребуется снова войти и пройти проверку, чтобы снова появиться в адресной книге.", "移出後該裝置需要重新登入並驗證，才會再次出現在通訊錄中。", "削除後、このデバイスが再びアドレス帳に表示されるには再ログインと認証が必要です。", "제거한 기기는 다시 로그인하고 인증해야 주소록에 다시 나타납니다.", "Nach dem Entfernen muss sich das Gerät erneut anmelden und verifizieren, bevor es wieder im Adressbuch erscheint.", "Après suppression, l'appareil doit se reconnecter et se vérifier pour réapparaître dans le carnet d'adresses.", "Tras eliminarlo, el dispositivo debe iniciar sesión y verificarse de nuevo para volver a aparecer en la libreta de direcciones.", "Após a remoção, o dispositivo precisa entrar e verificar novamente para reaparecer na agenda.", "Kaldırıldıktan sonra cihazın adres defterinde yeniden görünmesi için tekrar oturum açıp doğrulanması gerekir.", "לאחר ההסרה ההתקן חייב להתחבר ולאמת מחדש כדי להופיע שוב בפנקס הכתובות."}},
   {"名称", {"名称", "Name", "Имя", "名稱", "名前", "이름", "Name", "Nom", "Nombre", "Nome", "Ad", "שם"}},
+  {"退出登录", {"退出登录", "Sign out", "Выйти", "登出", "サインアウト", "로그아웃", "Abmelden", "Se déconnecter", "Cerrar sesión", "Sair", "Oturumu kapat", "התנתקות"}},
+  {"退出登录会注销本机的设备凭证，并清空已保存的账号和密码（服务器地址保留）。下次登录需要重新完成拼图验证。", {"退出登录会注销本机的设备凭证，并清空已保存的账号和密码（服务器地址保留）。下次登录需要重新完成拼图验证。", "Signing out clears this device's login ticket and the saved account and password. The next login verifies the device again.", "Выход из системы удалит билет устройства и сохранённые учётные данные. При следующем входе устройство проверяется заново.", "登出會註銷本機的裝置憑證，並清除已儲存的帳號和密碼（伺服器位址保留）。下次登入需要重新完成拼圖驗證。", "サインアウトするとこのデバイスのログインチケットと保存されたアカウント情報が消去されます。次回のサインインでは再度デバイス確認が必要です。", "로그아웃하면 이 기기의 로그인 티켓과 저장된 계정 정보가 삭제됩니다. 다음 로그인 시 기기 확인을 다시 진행해야 합니다.", "Beim Abmelden werden das Geräteticket und die gespeicherten Anmeldedaten gelöscht. Bei der nächsten Anmeldung wird das Gerät erneut geprüft.", "La déconnexion supprime le ticket de cet appareil et les identifiants enregistrés. La prochaine connexion vérifiera à nouveau l'appareil.", "Cerrar sesión borra el ticket de este dispositivo y las credenciales guardadas. El próximo inicio de sesión volverá a verificar el dispositivo.", "Sair remove o ticket deste dispositivo e as credenciais salvas. O próximo login verificará o dispositivo novamente.", "Oturumu kapatmak bu cihazın oturum biletini ve kayıtlı hesap bilgilerini siler. Bir sonraki girişte cihaz yeniden doğrulanır.", "התנתקות מוחקת את כרטיס הכניסה של המכשיר ואת פרטי החשבון השמורים. בכניסה הבאה המכשיר יאומת מחדש."}},
 };
 
 struct NamedTranslation { const char* name; const char* literal; };
@@ -1083,6 +1085,10 @@ inline constexpr NamedTranslation kNamedTranslations[] = {
   {"remove_contact", "从通讯录移除"},
   {"remove_contact_hint", "移出后该设备需要重新登录并验证，才会再次出现在通讯录中。"},
   {"contacts_name", "名称"},
+  {"sign_out", "退出登录"},
+  {"sign_out_confirm", "退出登录会注销本机的设备凭证，并清空已保存的账号和密码（服务器地址保留）。下次登录需要重新完成拼图验证。"},
+  {"sign_out_cancel", "取消"},
+  {"sign_out_go", "退出登录"},
 };
 inline constexpr const char* kSlintLiterals[] = {
   "此端口已被占用，",
@@ -1731,7 +1737,11 @@ inline constexpr const char* kSlintLiterals[] = {
   X(device_details) \
   X(remove_contact) \
   X(remove_contact_hint) \
-  X(contacts_name)
+  X(contacts_name) \
+  X(sign_out) \
+  X(sign_out_confirm) \
+  X(sign_out_cancel) \
+  X(sign_out_go)
 
 }  // namespace localization
 }  // namespace crossdesk

@@ -24,6 +24,10 @@ export global ContactStrings {
     in-out property <string> remove-contact: "Remove from address book";
     in-out property <string> remove-contact-hint: "After removal the device must sign in and verify again before it reappears in the address book.";
     in-out property <string> name: "Name";
+    in-out property <string> sign-out: "Sign out";
+    in-out property <string> sign-out-confirm: "Signing out clears this device's login ticket and the saved account and password. The next login verifies the device again.";
+    in-out property <string> sign-out-cancel: "Cancel";
+    in-out property <string> sign-out-go: "Sign out";
 }
 
 export struct ContactEntry {
@@ -57,7 +61,8 @@ component ContactCard inherits Rectangle {
     background: white;
     border-radius: UiRadius.surface;
     border-width: 1px;
-    border-color: root.selected ? #b9cdf0 : UiSurface.edge;
+    border-color: root.selected ? #b9cdf0 : card-touch.has-hover ? UiSurface.hover : UiSurface.edge;
+    animate border-color { duration: 120ms; }
     clip: true;
 
     // Device glyph with a presence dot.
@@ -108,11 +113,11 @@ component ContactCard inherits Rectangle {
     // needs a double click: a single click is too easy to trigger while
     // reaching for the per-device menu or scrolling the grid. The self card
     // is informational and never connects.
-    touch := TouchArea {
+    card-touch := TouchArea {
         x: 0px; y: 0px; width: parent.width - 34px; height: parent.height;
         double-clicked => { if (!root.entry.is-self) { root.primary(); } }
     }
-    if !root.entry.is-self: IconButton {
+    if root.entry.is-self: IconButton {
         x: parent.width - 32px; y: 8px; width: 24px; height: 24px;
         icon: FontAwesomeIcons.ellipsis-vertical; icon-size: 13px;
         tooltip: "";
@@ -132,6 +137,15 @@ component ContactRow inherits Rectangle {
     height: 42px;
     background: self.selected ? #eef4fd : row-touch.has-hover ? #f5f8fd : transparent;
     border-radius: UiRadius.control;
+    // A hovered row grows a short accent bar on its left edge, matching the
+    // card layout's hover outline without shifting any content.
+    Rectangle {
+        x: 0px; y: 9px; width: 2px; height: 24px;
+        border-radius: 1px;
+        background: #2f6fed;
+        opacity: row-touch.has-hover ? 1 : 0;
+        animate opacity { duration: 120ms; }
+    }
 
     Rectangle {
         x: 8px; y: 9px; width: 24px; height: 24px;
@@ -178,6 +192,16 @@ component ContactRow inherits Rectangle {
                       self.absolute-position.y + 36px);
         }
     }
+    // The self row needs the same entry point to rename the account alias and
+    // to sign out, so it exposes the menu too.
+    if root.entry.is-self: IconButton {
+        x: parent.width - 34px; y: 6px; width: 28px; height: 28px;
+        icon: FontAwesomeIcons.ellipsis-vertical; icon-size: 13px;
+        clicked => {
+            root.menu(self.absolute-position.x + self.width,
+                      self.absolute-position.y + 36px);
+        }
+    }
     row-touch := TouchArea {
         x: 0px; y: 0px; width: parent.width - 36px; height: parent.height;
         // Same double-click-to-connect rule as the card layout.
@@ -211,7 +235,7 @@ component ContactDialog inherits Rectangle {
             }
             HorizontalLayout {
                 alignment: end; spacing: 8px;
-                CompactButton { width: 76px; height: 28px; text: "Cancel"; clicked => { root.cancel(); } }
+                CompactButton { width: 76px; height: 28px; text: ContactStrings.sign-out-cancel; clicked => { root.cancel(); } }
                 CompactButton { width: 76px; height: 28px; primary: true; text: root.accept-label; clicked => { root.accept(); } }
             }
         }
@@ -221,6 +245,9 @@ component ContactDialog inherits Rectangle {
 component ContactConfirm inherits Rectangle {
     in property <string> title;
     in property <string> message;
+    in property <string> cancel-label: "Cancel";
+    in property <string> confirm-label: "OK";
+    in property <bool> danger: false;
     callback confirm();
     callback cancel();
 
@@ -237,8 +264,16 @@ component ContactConfirm inherits Rectangle {
             Text { text: root.message; font-size: 12px; color: #6b7280; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end; spacing: 8px;
-                CompactButton { width: 76px; height: 28px; text: "Cancel"; clicked => { root.cancel(); } }
-                CompactButton { width: 76px; height: 28px; primary: true; text: "OK"; clicked => { root.confirm(); } }
+                CompactButton { width: 76px; height: 28px; text: root.cancel-label; clicked => { root.cancel(); } }
+                if root.danger: Rectangle {
+                    width: 76px; height: 28px; border-radius: UiRadius.control;
+                    background: signout-touch.pressed ? #b42318 : signout-touch.has-hover ? #d92d20 : #e2493d;
+                    Text { text: root.confirm-label; color: white; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                    signout-touch := TouchArea { clicked => { root.confirm(); } }
+                }
+                if !root.danger: CompactButton {
+                    width: 76px; height: 28px; text: root.confirm-label; primary: true; clicked => { root.confirm(); }
+                }
             }
         }
     }
@@ -435,31 +470,44 @@ export component ContactsPanel inherits Rectangle {
     callback rename-group(string, string);
     callback remove-group(string);
     callback create-group(string);
+    // Leaves the self-hosted account: clears the stored device ticket, the
+    // account credentials and the cached address book.
+    callback sign-out();
     // Reports the width the panel actually gets, so the card grid can be sized
     // from the layout instead of from the window width.
     callback resized(length);
 
-    private property <bool> menu-open: false;
+    private property <bool> menu-self: false;
     private property <string> menu-id: "";
     private property <string> menu-name: "";
     private property <string> menu-group: "";
     private property <length> menu-x: 0px;
     private property <length> menu-y: 0px;
+    // Final popup origin, already flipped when the anchor sits near the panel
+    // bottom.
+    private property <length> menu-open-x: 0px;
+    private property <length> menu-open-y: 0px;
     private property <int> dialog-index: -1; // 0 rename, 1 group, 2 remove, 3 details, 4 groups
     private property <string> dialog-id: "";
     private property <string> dialog-name: "";
     private property <string> dialog-group: "";
     private property <string> dialog-input: "";
 
-    public function open-menu(id: string, name: string, group: string, ax: length, ay: length) {
+    public function open-menu(id: string, name: string, group: string, is-self: bool,
+                              ax: length, ay: length) {
         root.menu-id = id;
         root.menu-name = name;
         root.menu-group = group;
+        root.menu-self = is-self;
         // Window coordinates become panel coordinates: the menu is drawn inside
         // this panel, which itself sits at an offset in the window.
         root.menu-x = ax - root.absolute-position.x;
         root.menu-y = ay - root.absolute-position.y;
-        root.menu-open = true;
+        root.menu-open-x = max(8px, min(root.menu-x - 190px, root.width - 198px));
+        root.menu-open-y = root.menu-y + (root.menu-self ? 140px : 202px) <= root.height
+            ? root.menu-y + 8px
+            : max(8px, root.menu-y - (root.menu-self ? 132px : 194px));
+        menu-popup.show();
     }
 
     background: transparent;
@@ -578,7 +626,7 @@ export component ContactsPanel inherits Rectangle {
                         y: entry.row * 142px;
                         entry: entry;
                         primary() => { root.connect(entry.id); }
-                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, ax, ay); }
+                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, entry.is-self, ax, ay); }
                     }
                 }
                 if root.view-index == 1: VerticalLayout {
@@ -587,7 +635,7 @@ export component ContactsPanel inherits Rectangle {
                         visible: entry.section == 1;
                         entry: entry;
                         primary() => { root.connect(entry.id); }
-                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, ax, ay); }
+                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, entry.is-self, ax, ay); }
                     }
                 }
 
@@ -612,7 +660,7 @@ export component ContactsPanel inherits Rectangle {
                         y: entry.row * 142px;
                         entry: entry;
                         primary() => { root.connect(entry.id); }
-                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, ax, ay); }
+                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, entry.is-self, ax, ay); }
                     }
                 }
                 if root.visited-count > 0 && root.view-index == 1: VerticalLayout {
@@ -621,21 +669,63 @@ export component ContactsPanel inherits Rectangle {
                         visible: entry.section == 2;
                         entry: entry;
                         primary() => { root.connect(entry.id); }
-                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, ax, ay); }
+                        menu(ax, ay) => { root.open-menu(entry.id, entry.name, entry.group, entry.is-self, ax, ay); }
                     }
                 }
             }
         }
     }
 
-    // Per-device action menu, anchored under the button that opened it.
-    if root.menu-open: Rectangle {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        TouchArea { clicked => { root.menu-open = false; } }
-        FlatSurface {
-            x: max(8px, min(root.menu-x - 190px, parent.width - 198px));
-            y: max(8px, min(root.menu-y, parent.height - 194px));
-            width: 190px; height: 186px;
+    // Per-device action menu, anchored under the button that opened it. The
+    // self card only offers renaming the account alias and signing out. Both
+    // variants flip above the anchor when the panel edge leaves no room below,
+    // so the last row of the list never shows a clipped menu. A PopupWindow
+    // owns its own layer: the panel's body surface clips and the panel-level
+    // hit area cannot swallow the row clicks.
+    menu-popup := PopupWindow {
+        x: root.menu-open-x;
+        y: root.menu-open-y;
+        width: 190px;
+        height: root.menu-self ? 132px : 194px;
+        close-policy: close-on-click-outside;
+
+        if root.menu-self: FlatSurface {
+            x: 0px; y: 0px;
+            width: 190px; height: 132px;
+            background: white; border-radius: UiRadius.surface;
+            outline-color: UiSurface.edge;
+            Text {
+                x: 12px; y: 8px; width: parent.width - 24px; height: 20px;
+                text: root.menu-name; font-size: 12px; font-weight: 600; overflow: elide; color: #22252b;
+            }
+            Rectangle { x: 12px; y: 32px; width: parent.width - 24px; height: 1px; background: #edf0f5; }
+            Rectangle {
+                x: 4px; y: 38px; width: parent.width - 8px; height: 28px;
+                border-radius: 6px;
+                background: self-rename-touch.has-hover ? #eef4fd : transparent;
+            }
+            Text {
+                x: 12px; y: 40px; width: parent.width - 24px; height: 26px;
+                text: ContactStrings.name + "…"; font-size: 12px; color: #2a2d33;
+                vertical-alignment: center;
+            }
+            self-rename-touch := TouchArea { x: 0px; y: 38px; width: parent.width; height: 28px; clicked => { menu-popup.close(); root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-input = root.menu-name; root.dialog-index = 0; } }
+            Rectangle { x: 12px; y: 70px; width: parent.width - 24px; height: 1px; background: #edf0f5; }
+            Rectangle {
+                x: 4px; y: 74px; width: parent.width - 8px; height: 28px;
+                border-radius: 6px;
+                background: self-sign-out-touch.has-hover ? #fbe0e0 : transparent;
+            }
+            Text {
+                x: 12px; y: 76px; width: parent.width - 24px; height: 26px;
+                text: ContactStrings.sign-out; font-size: 12px; color: #c43d3d;
+                vertical-alignment: center;
+            }
+            self-sign-out-touch := TouchArea { x: 0px; y: 74px; width: parent.width; height: 28px; clicked => { menu-popup.close(); root.dialog-index = 5; } }
+        }
+        if !root.menu-self: FlatSurface {
+            x: 0px; y: 0px;
+            width: 190px; height: 194px;
             background: white; border-radius: UiRadius.surface;
             outline-color: UiSurface.edge;
             Text {
@@ -654,7 +744,7 @@ export component ContactsPanel inherits Rectangle {
                 text: ContactStrings.device-details; font-size: 12px; color: #2a2d33;
                 vertical-alignment: center;
             }
-            details-touch := TouchArea { x: 0px; y: 38px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 3; } }
+            details-touch := TouchArea { x: 0px; y: 38px; width: parent.width; height: 28px; clicked => { menu-popup.close(); root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 3; } }
             Rectangle {
                 x: 4px; y: 66px; width: parent.width - 8px; height: 28px;
                 border-radius: 6px;
@@ -665,7 +755,7 @@ export component ContactsPanel inherits Rectangle {
                 text: ContactStrings.name + "…"; font-size: 12px; color: #2a2d33;
                 vertical-alignment: center;
             }
-            rename-touch := TouchArea { x: 0px; y: 66px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-input = root.menu-name; root.dialog-index = 0; } }
+            rename-touch := TouchArea { x: 0px; y: 66px; width: parent.width; height: 28px; clicked => { menu-popup.close(); root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-input = root.menu-name; root.dialog-index = 0; } }
             Rectangle {
                 x: 4px; y: 94px; width: parent.width - 8px; height: 28px;
                 border-radius: 6px;
@@ -676,7 +766,7 @@ export component ContactsPanel inherits Rectangle {
                 text: ContactStrings.group + "…"; font-size: 12px; color: #2a2d33;
                 vertical-alignment: center;
             }
-            group-touch := TouchArea { x: 0px; y: 94px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-group = root.menu-group; root.dialog-input = ""; root.dialog-index = 1; } }
+            group-touch := TouchArea { x: 0px; y: 94px; width: parent.width; height: 28px; clicked => { menu-popup.close(); root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-group = root.menu-group; root.dialog-input = ""; root.dialog-index = 1; } }
             Rectangle {
                 x: 4px; y: 122px; width: parent.width - 8px; height: 28px;
                 border-radius: 6px;
@@ -687,7 +777,7 @@ export component ContactsPanel inherits Rectangle {
                 text: ContactStrings.remove-contact; font-size: 12px; color: #c43d3d;
                 vertical-alignment: center;
             }
-            remove-touch := TouchArea { x: 0px; y: 122px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 2; } }
+            remove-touch := TouchArea { x: 0px; y: 122px; width: parent.width; height: 28px; clicked => { menu-popup.close(); root.dialog-id = root.menu-id; root.dialog-name = root.menu-name; root.dialog-index = 2; } }
             Rectangle { x: 12px; y: 152px; width: parent.width - 24px; height: 1px; background: #edf0f5; }
             Rectangle {
                 x: 4px; y: 154px; width: parent.width - 8px; height: 28px;
@@ -699,7 +789,7 @@ export component ContactsPanel inherits Rectangle {
                 text: ContactStrings.manage-groups; font-size: 12px; color: #2a2d33;
                 vertical-alignment: center;
             }
-            manage-touch := TouchArea { x: 0px; y: 154px; width: parent.width; height: 28px; clicked => { root.menu-open = false; root.dialog-index = 4; } }
+            manage-touch := TouchArea { x: 0px; y: 154px; width: parent.width; height: 28px; clicked => { menu-popup.close(); root.dialog-index = 4; } }
         }
     }
 
@@ -733,6 +823,15 @@ export component ContactsPanel inherits Rectangle {
         title: ContactStrings.remove-contact;
         message: root.dialog-name + "\n" + ContactStrings.remove-contact-hint;
         confirm() => { root.remove(root.dialog-id); root.dialog-index = -1; }
+        cancel() => { root.dialog-index = -1; }
+    }
+    if root.dialog-index == 5: ContactConfirm {
+        title: ContactStrings.sign-out;
+        message: ContactStrings.sign-out-confirm;
+        cancel-label: ContactStrings.sign-out-cancel;
+        confirm-label: ContactStrings.sign-out-go;
+        danger: true;
+        confirm() => { root.dialog-index = -1; root.sign-out(); }
         cancel() => { root.dialog-index = -1; }
     }
     if root.dialog-index == 3: ContactDetails {

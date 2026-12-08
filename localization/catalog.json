@@ -16099,6 +16099,34 @@
       "pt-BR": "Após a remoção, o dispositivo precisa entrar e verificar novamente para reaparecer na agenda.",
       "tr": "Kaldırıldıktan sonra cihazın adres defterinde yeniden görünmesi için tekrar oturum açıp doğrulanması gerekir.",
       "he": "לאחר ההסרה ההתקן חייב להתחבר ולאמת מחדש כדי להופיע שוב בפנקס הכתובות."
+    },
+    "退出登录": {
+      "zh-Hans": "退出登录",
+      "en": "Sign out",
+      "ru": "Выйти",
+      "zh-Hant": "登出",
+      "ja": "サインアウト",
+      "ko": "로그아웃",
+      "de": "Abmelden",
+      "fr": "Se déconnecter",
+      "es": "Cerrar sesión",
+      "pt-BR": "Sair",
+      "tr": "Oturumu kapat",
+      "he": "התנתקות"
+    },
+    "退出登录会注销本机的设备凭证，并清空已保存的账号和密码（服务器地址保留）。下次登录需要重新完成拼图验证。": {
+      "zh-Hans": "退出登录会注销本机的设备凭证，并清空已保存的账号和密码（服务器地址保留）。下次登录需要重新完成拼图验证。",
+      "en": "Signing out clears this device's login ticket and the saved account and password. The next login verifies the device again.",
+      "ru": "Выход из системы удалит билет устройства и сохранённые учётные данные. При следующем входе устройство проверяется заново.",
+      "zh-Hant": "登出會註銷本機的裝置憑證，並清除已儲存的帳號和密碼（伺服器位址保留）。下次登入需要重新完成拼圖驗證。",
+      "ja": "サインアウトするとこのデバイスのログインチケットと保存されたアカウント情報が消去されます。次回のサインインでは再度デバイス確認が必要です。",
+      "ko": "로그아웃하면 이 기기의 로그인 티켓과 저장된 계정 정보가 삭제됩니다. 다음 로그인 시 기기 확인을 다시 진행해야 합니다.",
+      "de": "Beim Abmelden werden das Geräteticket und die gespeicherten Anmeldedaten gelöscht. Bei der nächsten Anmeldung wird das Gerät erneut geprüft.",
+      "fr": "La déconnexion supprime le ticket de cet appareil et les identifiants enregistrés. La prochaine connexion vérifiera à nouveau l'appareil.",
+      "es": "Cerrar sesión borra el ticket de este dispositivo y las credenciales guardadas. El próximo inicio de sesión volverá a verificar el dispositivo.",
+      "pt-BR": "Sair remove o ticket deste dispositivo e as credenciais salvas. O próximo login verificará o dispositivo novamente.",
+      "tr": "Oturumu kapatmak bu cihazın oturum biletini ve kayıtlı hesap bilgilerini siler. Bir sonraki girişte cihaz yeniden doğrulanır.",
+      "he": "התנתקות מוחקת את כרטיס הכניסה של המכשיר ואת פרטי החשבון השמורים. בכניסה הבאה המכשיר יאומת מחדש."
     }
   },
   "desktop": {
@@ -16493,7 +16521,11 @@
     "device_details": "设备详情",
     "remove_contact": "从通讯录移除",
     "remove_contact_hint": "移出后该设备需要重新登录并验证，才会再次出现在通讯录中。",
-    "contacts_name": "名称"
+    "contacts_name": "名称",
+    "sign_out": "退出登录",
+    "sign_out_confirm": "退出登录会注销本机的设备凭证，并清空已保存的账号和密码（服务器地址保留）。下次登录需要重新完成拼图验证。",
+    "sign_out_cancel": "取消",
+    "sign_out_go": "退出登录"
   },
   "slint": [
     "此端口已被占用，",
@@ -17423,7 +17455,9 @@
       "设备详情",
       "从通讯录移除",
       "移出后该设备需要重新登录并验证，才会再次出现在通讯录中。",
-      "名称"
+      "名称",
+      "退出登录",
+      "退出登录会注销本机的设备凭证，并清空已保存的账号和密码（服务器地址保留）。下次登录需要重新完成拼图验证。"
     ],
     "android": [
       "实体按键替代",

@@ -103,6 +103,11 @@ private:
   // Gives this device its OS name in the address book on the first login that
   // delivered an unnamed self entry, so other clients do not show the id.
   void NameThisDeviceInAddressBook();
+  // Signs the self-hosted account out: closes remote sessions, drops the device
+  // login ticket, the saved account credentials and the cached address book,
+  // then reconnects the signaling session so the puzzle gate runs again. The
+  // server address, the device key and the local connection history stay.
+  void SignOutAccount();
   // True while the account address book, rather than the local history, should
   // supply the "Recent connections" panel.
   bool AccountContactsMode() const;
@@ -240,6 +245,8 @@ private:
   // device, so these live in the cache file next to the book.
   std::vector<std::string> account_contact_groups_;
   std::chrono::steady_clock::time_point next_contact_sync_time_{};
+  // Throttles the one-shot presence snapshot that backs up the server pushes.
+  std::chrono::steady_clock::time_point next_presence_query_time_{};
   // Signature of the last contacts panel model, to skip rebuilding it when
   // neither the book nor the filter changed.
   std::string contact_panel_signature_;

@@ -875,6 +875,9 @@ export component MainWindow inherits Window {
     callback contact-rename-group(string, string);
     callback contact-remove-group(string);
     callback contact-create-group(string);
+    // Account sign-out: drops the device ticket, the stored account credentials
+    // and the cached address book. The server address and the device key stay.
+    callback contact-sign-out();
     // Cards keep a 216px minimum; at the original footprint this still yields
     // three columns, and a wider window gains columns instead of stretching.
     out property <length> recent-preview-width: max(1px, (recent-scroll.width - 24px)
@@ -2419,6 +2422,7 @@ export component MainWindow inherits Window {
             rename-group(from, to) => { root.contact-rename-group(from, to); }
             remove-group(group) => { root.contact-remove-group(group); }
             create-group(name) => { root.contact-create-group(name); }
+            sign-out => { root.contact-sign-out(); }
             resized(width) => { root.contact-panel-width = width; }
         }
         gallery := GalleryView {

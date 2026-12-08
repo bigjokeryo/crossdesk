@@ -39,6 +39,10 @@ void ApplyContactStrings(const Component& component, int language_index) {
   strings.set_remove_contact_hint(
       Text(localization::remove_contact_hint[language]));
   strings.set_name(Text(localization::contacts_name[language]));
+  strings.set_sign_out(Text(localization::sign_out[language]));
+  strings.set_sign_out_confirm(Text(localization::sign_out_confirm[language]));
+  strings.set_sign_out_cancel(Text(localization::sign_out_cancel[language]));
+  strings.set_sign_out_go(Text(localization::sign_out_go[language]));
   strings.set_create_group(Text(localization::Literal("新建分组（可选）", language)));
 }
 
