@@ -329,13 +329,14 @@ void DeviceLogin::ApplyContactsLocked(const nlohmann::json& contacts) {
   // A periodic contacts_sync round trip returns the same list most of the
   // time. Bumping the revision unconditionally would make the wall re-apply,
   // rewrite the cache file and rename this device on every poll, so treat an
-  // identical payload as a no-op.
+  // identical payload as a no-op. last_connected_at is excluded on purpose:
+  // the server refreshes it for the caller's own row on every sync, so it
+  // would otherwise keep the list perpetually "changed".
   if (account_contacts_.size() == parsed.size() &&
       std::equal(parsed.begin(), parsed.end(), account_contacts_.begin(),
                  [](const AccountContact& a, const AccountContact& b) {
                    return a.device_id == b.device_id &&
                           a.relation == b.relation && a.online == b.online &&
-                          a.last_connected_at == b.last_connected_at &&
                           a.alias == b.alias && a.group == b.group;
                  })) {
     return;
