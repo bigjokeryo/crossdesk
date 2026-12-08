@@ -126,14 +126,19 @@ int PeerEventHandler::OnSignalExchange(MiniRtcSignalExchangeStage stage, const c
         handler->owner_.config_center_->IsIpDirectOnly() ? 1 : 0);
     return -1;
   }
-  if (stage == MiniRtcSignalExchangeStage::IncomingMessage &&
-      !handler->device_login_.Pending()) return 0;
+  // Every incoming signaling message reaches DeviceLogin::Exchange: the login
+  // state machine consumes its own replies and returns 0 for everything else
+  // while idle. Skipping the call once the login settles would drop
+  // unsolicited replies such as contacts_sync, which used to keep the address
+  // book frozen at whatever the login reply carried.
   try {
     const int result = handler->device_login_.Exchange(stage,
         nlohmann::json::parse(message, message + size),
         handler->owner_.trusted_devices_.get(), response, capacity);
-    LOG_INFO("Signal exchange stage {} handled: result={}", static_cast<int>(stage),
-        result);
+    if (result != 0 || stage != MiniRtcSignalExchangeStage::IncomingMessage) {
+      LOG_INFO("Signal exchange stage {} handled: result={}",
+               static_cast<int>(stage), result);
+    }
     return result;
   } catch (const std::exception&) {
     LOG_ERROR("Device login protocol or identity unavailable");

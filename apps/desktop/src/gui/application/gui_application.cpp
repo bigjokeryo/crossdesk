@@ -6783,6 +6783,10 @@ void GuiApplication::SyncAccountContacts() {
     // The login reply is the first point where this device's own entry is
     // known; name it before the panel renders the numeric id.
     NameThisDeviceInAddressBook();
+    // The reply satisfied the outstanding request: allow the next periodic
+    // sync and refresh the presence watch list for the new entries.
+    ClearContactSyncPending();
+    SubscribeRecentConnectionsPresence();
     return;
   }
   // The connect-time login already delivered a fresh list. Ask again over the
@@ -6793,6 +6797,9 @@ void GuiApplication::SyncAccountContacts() {
   if (now < next_contact_sync_time_) return;
   next_contact_sync_time_ = now +
       std::chrono::seconds(RequestContactSync() ? 10 : 3);
+  // Keep the presence watch list aligned with the connection and the address
+  // book: a no-op unless the connection is new or a revision landed unseen.
+  SubscribeRecentConnectionsPresence();
 }
 
 bool GuiApplication::AccountContactsMode() const {

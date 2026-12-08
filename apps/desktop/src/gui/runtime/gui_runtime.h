@@ -119,6 +119,15 @@ class GuiRuntime : protected gui_detail::GuiState {
   // Requests are throttled to one per signaling connection until a reply or a
   // reconnect arrives.
   bool RequestContactSync();
+  // Reports that a contacts_sync reply was applied, so the next periodic sync
+  // may go out right away instead of waiting for a reconnect.
+  void ClearContactSyncPending();
+  // Subscribes the signaling connection to presence updates for the address
+  // book devices (recent_connections_presence). The server answers with an
+  // immediate status snapshot and then pushes presence_update messages while
+  // watched devices come and go. Re-sends after a reconnect or whenever the
+  // address book revision changes; a no-op otherwise.
+  bool SubscribeRecentConnectionsPresence();
   // Renames one address book entry and optionally moves it to a group
   // (update_contact). A missing group leaves the membership untouched; an empty
   // string clears it. Used to give this device a friendly default name on its
@@ -408,6 +417,11 @@ class GuiRuntime : protected gui_detail::GuiState {
   RemoteInputDispatcher remote_input_;
   std::shared_ptr<PeerEventHandler> peer_events_;
   bool contact_sync_requested_ = false;
+  // Presence subscription state, guarded like contact_sync_requested_.
+  // pending_ is set when a new signaling connection is created (subscriptions
+  // do not survive a disconnect) and whenever the watch list must be refreshed.
+  bool presence_subscribe_pending_ = true;
+  uint64_t presence_subscribed_revision_ = 0;
   // Wakes the UI thread so a decoded frame is presented immediately instead of
   // waiting for the next fallback timer tick. Set once by the application shell
   // (macOS uses its display scheduler, other platforms post to the Slint event

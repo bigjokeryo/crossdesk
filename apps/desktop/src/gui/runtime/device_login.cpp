@@ -252,9 +252,11 @@ int DeviceLogin::HandleCaptchaRequiredLocked(const nlohmann::json& message,
       return WriteReply(request_, response, capacity);
     }
   }
-  const bool stale = state == "expired" || state == "account_mismatch" ||
-                     state == "device_key_changed";
-  if (stale && ticket_store_ && ticket_store_->Matches(sent)) ticket_store_->Clear();
+  // The server refused the ticket we presented: whatever state it named, the
+  // stored credential is no longer valid for this login, so drop it and let
+  // the puzzle re-issue a fresh one. Keeping an unrecognized state stored
+  // would make every future login fail the same way until the ticket expired.
+  if (ticket_store_ && ticket_store_->Matches(sent)) ticket_store_->Clear();
   captcha_ticket_state_ = state;
   captcha_retry_after_ = retry_after;
   captcha_submitted_ = false;
@@ -323,6 +325,20 @@ void DeviceLogin::ApplyContactsLocked(const nlohmann::json& contacts) {
     contact.alias = entry.value("alias", std::string{});
     contact.group = entry.value("group", std::string{});
     parsed.push_back(std::move(contact));
+  }
+  // A periodic contacts_sync round trip returns the same list most of the
+  // time. Bumping the revision unconditionally would make the wall re-apply,
+  // rewrite the cache file and rename this device on every poll, so treat an
+  // identical payload as a no-op.
+  if (account_contacts_.size() == parsed.size() &&
+      std::equal(parsed.begin(), parsed.end(), account_contacts_.begin(),
+                 [](const AccountContact& a, const AccountContact& b) {
+                   return a.device_id == b.device_id &&
+                          a.relation == b.relation && a.online == b.online &&
+                          a.last_connected_at == b.last_connected_at &&
+                          a.alias == b.alias && a.group == b.group;
+                 })) {
+    return;
   }
   account_contacts_ = std::move(parsed);
   ++contacts_revision_;

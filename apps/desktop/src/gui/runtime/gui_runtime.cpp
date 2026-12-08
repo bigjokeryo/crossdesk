@@ -379,6 +379,48 @@ bool GuiRuntime::RequestContactSync() {
   return true;
 }
 
+void GuiRuntime::ClearContactSyncPending() {
+  std::unique_lock lock(remote_sessions_mutex_);
+  contact_sync_requested_ = false;
+}
+
+bool GuiRuntime::SubscribeRecentConnectionsPresence() {
+  MiniRtcPeerPtr* peer = nullptr;
+  std::shared_ptr<PeerEventHandler> events;
+  std::vector<std::string> device_ids;
+  std::uint64_t revision = 0;
+  bool resubscribe = false;
+  {
+    std::unique_lock lock(remote_sessions_mutex_);
+    peer = peer_;
+    events = peer_events_;
+    if (!peer || !events) return false;
+    const auto& login = events->Login();
+    if (login.Pending()) return false;
+    revision = login.ContactsRevision();
+    for (const auto& contact : login.AccountContacts())
+      if (!contact.device_id.empty()) device_ids.push_back(contact.device_id);
+    resubscribe = presence_subscribe_pending_;
+    if (!resubscribe && revision == presence_subscribed_revision_) return false;
+  }
+  nlohmann::json message{{"type", "recent_connections_presence"},
+                         {"subscribe", true},
+                         {"devices", device_ids}};
+  const auto payload = message.dump();
+  const int result =
+      PeerSendSignalMessage(peer, payload.data(), payload.size());
+  if (result != 0) {
+    LOG_WARN("Could not subscribe to presence updates: result={}", result);
+    return false;
+  }
+  std::unique_lock lock(remote_sessions_mutex_);
+  presence_subscribed_revision_ = revision;
+  presence_subscribe_pending_ = false;
+  LOG_INFO("Presence subscription sent for {} address book devices",
+           static_cast<int>(device_ids.size()));
+  return true;
+}
+
 bool GuiRuntime::UpdateContact(const std::string& device_id,
                                const std::optional<std::string>& alias,
                                const std::optional<std::string>& group) {
@@ -479,6 +521,9 @@ int GuiRuntime::CreateConnectionPeer() {
     peer_events_ = std::make_shared<PeerEventHandler>(*this,
         unattended_host_ ? nullptr : thumbnail_, true);
     contact_sync_requested_ = false;
+    // Subscriptions live on the signaling connection: re-arm them for the new
+    // peer so presence resumes even when the address book did not change.
+    presence_subscribe_pending_ = true;
   }
   // The login exchange hook injects the self-hosted server credentials into
   // the signaling login JSON.
